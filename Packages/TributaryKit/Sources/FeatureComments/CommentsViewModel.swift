@@ -22,22 +22,29 @@ public final class CommentsViewModel {
     /// Bumped whenever the user sends, so the view can scroll to the bottom.
     public private(set) var sentCount = 0
     public var draft = ""
+    public private(set) var attachments: [OutgoingAttachment] = []
+    public private(set) var isPreparingAttachments = false
     public var banner: DisplayableError?
 
     private let repository: any CommentsRepository
     private let reactions: any ReactionsRepository
+    private let polls: any PollsRepository
     private var eventsTask: Task<Void, Never>?
     private var availableReactionsCache: [ReactionKind]?
     /// Temporary ids of pending comments the server already confirmed.
     private var confirmedPendingIDs: Set<Int64> = []
 
-    public init(postID: Post.ID, comments: any CommentsRepository, reactions: any ReactionsRepository) {
+    public init(postID: Post.ID, comments: any CommentsRepository, reactions: any ReactionsRepository, polls: any PollsRepository) {
         self.postID = postID
         self.repository = comments
         self.reactions = reactions
+        self.polls = polls
     }
 
-    var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && thread != nil }
+    var canSend: Bool {
+        thread != nil && !isPreparingAttachments
+            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+    }
 
     func load(post: Post) async {
         guard thread == nil else { return }
@@ -84,17 +91,48 @@ public final class CommentsViewModel {
         guard canSend, let thread else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let replyID = replyingTo?.id
+        let outgoing = attachments
         draft = ""
         replyingTo = nil
+        attachments = []
         Task {
             do {
-                let pending = try await repository.send(text, replyingTo: replyID, in: thread)
-                if !confirmedPendingIDs.contains(pending.id) { upsert(pending) }
+                let pending = try await repository.send(text, attachments: outgoing, replyingTo: replyID, in: thread)
+                for comment in pending where !confirmedPendingIDs.contains(comment.id) { upsert(comment) }
                 sentCount += 1
             } catch {
                 draft = text
+                attachments = outgoing
                 banner = .wrap(error)
             }
+        }
+    }
+
+    // MARK: Attachments
+
+    func addAttachments(_ loader: @escaping @Sendable () async throws -> [OutgoingAttachment]) {
+        isPreparingAttachments = true
+        Task {
+            defer { isPreparingAttachments = false }
+            do {
+                attachments += try await loader()
+                // Telegram albums hold at most 10 items.
+                if attachments.count > 10 { attachments = Array(attachments.prefix(10)) }
+            } catch {
+                banner = .wrap(error)
+            }
+        }
+    }
+
+    func removeAttachment(_ attachment: OutgoingAttachment) {
+        attachments.removeAll { $0.id == attachment.id }
+    }
+
+    // MARK: Polls
+
+    func vote(_ options: [Int], in comment: Comment) {
+        Task {
+            do { try await polls.vote(options, chatID: comment.chatID, messageID: comment.id) } catch { banner = .wrap(error) }
         }
     }
 
@@ -176,6 +214,10 @@ public final class CommentsViewModel {
         case .deleted(let ids):
             let deleted = Set(ids)
             comments.removeAll { deleted.contains($0.id) }
+        case .pollChanged(let poll):
+            for index in comments.indices where comments[index].attachments.containsPoll(id: poll.id) {
+                comments[index].attachments = comments[index].attachments.replacingPoll(poll)
+            }
         }
     }
 

@@ -5,10 +5,13 @@ import TributaryModel
 public struct AttachmentView: View {
     private let attachment: Attachment
     private let accent: Color
+    private let onVote: (([Int]) -> Void)?
 
-    public init(_ attachment: Attachment, accent: Color) {
+    /// `onVote` receives TDLib's 0-based option ids; an empty list retracts the vote.
+    public init(_ attachment: Attachment, accent: Color, onVote: (([Int]) -> Void)? = nil) {
         self.attachment = attachment
         self.accent = accent
+        self.onVote = onVote
     }
 
     public var body: some View {
@@ -16,16 +19,14 @@ public struct AttachmentView: View {
         case .document(let name, let size, _, let file):
             FileRow(icon: "doc.fill", title: name, subtitle: size.formatted(.byteCount(style: .file)), file: file, accent: accent)
         case .audio(let title, let performer, let duration, let file):
-            FileRow(icon: "music.note", title: title,
-                    subtitle: [performer, DurationFormat.clock(duration)].filter { !$0.isEmpty }.joined(separator: " · "),
-                    file: file, accent: accent)
-        case .voice(let duration, let waveform, _):
-            VoiceRow(duration: duration, waveform: waveform, accent: accent)
-        case .sticker(_, let file, _):
-            RemoteImage(file: file, preview: nil, priority: .preview, maxPixelSize: 512, contentMode: .fit)
+            AudioRow(title: title, performer: performer, duration: duration, file: file, accent: accent)
+        case .voice(let duration, let waveform, let file):
+            VoiceRow(duration: duration, waveform: waveform, file: file, accent: accent)
+        case .sticker(let sticker):
+            StickerView(sticker: sticker)
                 .frame(width: 160, height: 160)
         case .poll(let poll):
-            PollView(poll: poll, accent: accent)
+            PollView(poll: poll, accent: accent, onVote: onVote)
         case .link(let link):
             LinkCardView(link: link, accent: accent)
         case .unsupported(let label):
@@ -102,26 +103,76 @@ private struct FileRow: View {
     }
 }
 
+/// Shared play/pause button for audio rows.
+private struct PlayButton: View {
+    let state: AudioPlaybackController.State
+    let accent: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(accent.gradient)
+                if state == .loading {
+                    ProgressView().tint(.white).controlSize(.small)
+                } else {
+                    Image(systemName: state == .playing ? "pause.fill" : "play.fill")
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(.white)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(state == .playing ? "Pause" : "Play")
+    }
+}
+
 private struct VoiceRow: View {
     let duration: Int
     let waveform: Data
+    let file: FileRef
     let accent: Color
 
+    @Environment(\.audioPlayback) private var playback
+    @Environment(\.mediaLoader) private var loader
+
     var body: some View {
+        let state = playback?.state(for: file) ?? .idle
+        let progress = playback?.progress(for: file) ?? 0
         HStack(spacing: 12) {
-            Image(systemName: "waveform")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .background(accent.gradient, in: .circle)
-            WaveformShape(samples: Self.samples(from: waveform))
-                .fill(accent.opacity(0.7))
-                .frame(height: 22)
-            Text(DurationFormat.clock(duration))
+            PlayButton(state: state, accent: accent) {
+                playback?.toggle(file, isVoice: true, loader: loader)
+            }
+            let samples = Self.samples(from: waveform)
+            ZStack {
+                WaveformShape(samples: samples).fill(accent.opacity(0.35))
+                WaveformShape(samples: samples).fill(accent)
+                    .mask(alignment: .leading) {
+                        GeometryReader { proxy in
+                            Rectangle().frame(width: proxy.size.width * progress)
+                        }
+                    }
+            }
+            .frame(height: 22)
+            .overlay {
+                // Tap the waveform to seek.
+                GeometryReader { proxy in
+                    Color.clear
+                        .contentShape(.rect)
+                        .onTapGesture(coordinateSpace: .local) { location in
+                            guard state != .idle else { return }
+                            playback?.seek(to: min(max(location.x / max(proxy.size.width, 1), 0), 1))
+                        }
+                }
+            }
+            Text(DurationFormat.clock(state == .idle ? duration : Int(playback?.elapsed ?? 0)))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .combine)
         .accessibilityLabel("Voice message, \(DurationFormat.clock(duration))")
     }
 
@@ -158,42 +209,170 @@ private struct WaveformShape: Shape {
     }
 }
 
+private struct AudioRow: View {
+    let title: String
+    let performer: String
+    let duration: Int
+    let file: FileRef
+    let accent: Color
+
+    @Environment(\.audioPlayback) private var playback
+    @Environment(\.mediaLoader) private var loader
+
+    var body: some View {
+        let state = playback?.state(for: file) ?? .idle
+        HStack(spacing: 12) {
+            PlayButton(state: state, accent: accent) {
+                playback?.toggle(file, isVoice: false, loader: loader)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if state == .idle {
+                    Text([performer, DurationFormat.clock(duration)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    ProgressView(value: playback?.progress(for: file) ?? 0)
+                        .tint(accent)
+                    Text("\(DurationFormat.clock(Int(playback?.elapsed ?? 0))) / \(DurationFormat.clock(duration))")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .animation(.gentle, value: state == .idle)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Polls you can vote in. Single-choice polls vote on tap; multiple-choice ones collect a
+/// selection first. Results animate in once you've voted.
 private struct PollView: View {
     let poll: PollSummary
     let accent: Color
+    let onVote: (([Int]) -> Void)?
 
-    private var showsResults: Bool { poll.isClosed || poll.options.contains(where: \.isChosen) }
+    @State private var selection: Set<Int> = []
+    @State private var pendingVote: Set<Int>?
+
+    private var canVote: Bool { onVote != nil && !poll.isClosed && !poll.hasVoted && pendingVote == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(poll.question).font(.headline)
-            Text(poll.isQuiz ? "Quiz" : "Poll").font(.caption).foregroundStyle(.secondary)
-            ForEach(poll.options, id: \.text) { option in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        if option.isChosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(accent) }
-                        Text(option.text).font(.subheadline)
-                        Spacer()
-                        if showsResults {
-                            Text("\(option.votePercentage)%").font(.subheadline.weight(.semibold).monospacedDigit())
-                        }
-                    }
-                    GeometryReader { proxy in
-                        Capsule().fill(accent.opacity(0.15))
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(accent)
-                                    .frame(width: showsResults ? proxy.size.width * CGFloat(option.votePercentage) / 100 : 0)
-                            }
-                    }
-                    .frame(height: 5)
+            Text(kindLabel).font(.caption).foregroundStyle(.secondary)
+
+            ForEach(poll.options) { option in
+                optionRow(option)
+            }
+
+            if poll.isQuiz, poll.showsResults, let explanation = poll.explanation {
+                Label(explanation, systemImage: "lightbulb")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Text("^[\(poll.totalVoters) vote](inflect: true)")
+                    .contentTransition(.numericText(value: Double(poll.totalVoters)))
+                Spacer()
+                if canVote, poll.allowsMultipleAnswers {
+                    Button("Vote") { submit(selection) }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.small)
+                        .disabled(selection.isEmpty)
+                } else if poll.hasVoted, poll.allowsRevoting, !poll.isClosed, onVote != nil {
+                    Button("Retract Vote") { onVote?([]) }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
                 }
             }
-            Text("\(CountFormat.compact(poll.totalVoters)) votes · Vote in Telegram")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         .padding(12)
         .background(Color.secondary.opacity(0.07), in: .rect(cornerRadius: 14, style: .continuous))
+        .animation(.gentle, value: poll)
+        .sensoryFeedback(.success, trigger: poll.hasVoted) { old, new in !old && new }
+        .onChange(of: poll.hasVoted) { pendingVote = nil }
+    }
+
+    private var kindLabel: LocalizedStringKey {
+        switch (poll.isQuiz, poll.isAnonymous, poll.isClosed) {
+        case (_, _, true): "Final results"
+        case (true, true, _): "Anonymous quiz"
+        case (true, false, _): "Quiz"
+        case (false, true, _): poll.allowsMultipleAnswers ? "Anonymous poll · multiple answers" : "Anonymous poll"
+        case (false, false, _): poll.allowsMultipleAnswers ? "Public poll · multiple answers" : "Public poll"
+        }
+    }
+
+    @ViewBuilder private func optionRow(_ option: PollSummary.Option) -> some View {
+        let showsResults = poll.showsResults
+        let isSelected = selection.contains(option.index) || (pendingVote?.contains(option.index) ?? false)
+        Button {
+            guard canVote else { return }
+            if poll.allowsMultipleAnswers {
+                if selection.contains(option.index) { selection.remove(option.index) } else { selection.insert(option.index) }
+            } else {
+                submit([option.index])
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    if showsResults {
+                        resultBadge(option)
+                    } else {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isSelected ? accent : Color.secondary)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    Text(option.text).font(.subheadline).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    if showsResults {
+                        Text("\(option.votePercentage)%")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .contentTransition(.numericText(value: Double(option.votePercentage)))
+                    }
+                }
+                if showsResults {
+                    GeometryReader { proxy in
+                        Capsule().fill(barColor(option).opacity(0.15))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(barColor(option))
+                                    .frame(width: proxy.size.width * CGFloat(option.votePercentage) / 100)
+                            }
+                    }
+                    .frame(height: 5)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .leading)))
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canVote && !showsResults)
+        .accessibilityAddTraits(option.isChosen ? .isSelected : [])
+    }
+
+    @ViewBuilder private func resultBadge(_ option: PollSummary.Option) -> some View {
+        if poll.isQuiz, option.isCorrect {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        } else if poll.isQuiz, option.isChosen {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        } else if option.isChosen {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(accent)
+        } else {
+            Image(systemName: "circle").hidden()
+        }
+    }
+
+    private func barColor(_ option: PollSummary.Option) -> Color {
+        if poll.isQuiz { return option.isCorrect ? .green : (option.isChosen ? .red : .secondary) }
+        return option.isChosen ? accent : accent.opacity(0.6)
+    }
+
+    private func submit(_ indices: Set<Int>) {
+        pendingVote = indices
+        selection = []
+        onVote?(indices.sorted())
     }
 }
 

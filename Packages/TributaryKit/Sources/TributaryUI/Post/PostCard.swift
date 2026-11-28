@@ -17,6 +17,8 @@ public struct PostActions {
     public var copyLink: () -> Void
     public var openInTelegram: () -> Void
     public var showSource: () -> Void
+    /// Poll votes (0-based option ids; empty retracts).
+    public var vote: ([Int]) -> Void
 
     public init(
         toggleReaction: @escaping (ReactionKind) -> Void,
@@ -26,7 +28,8 @@ public struct PostActions {
         openMedia: @escaping (Int) -> Void,
         copyLink: @escaping () -> Void,
         openInTelegram: @escaping () -> Void,
-        showSource: @escaping () -> Void
+        showSource: @escaping () -> Void,
+        vote: @escaping ([Int]) -> Void = { _ in }
     ) {
         self.toggleReaction = toggleReaction
         self.quickReact = quickReact
@@ -36,6 +39,7 @@ public struct PostActions {
         self.copyLink = copyLink
         self.openInTelegram = openInTelegram
         self.showSource = showSource
+        self.vote = vote
     }
 }
 
@@ -183,7 +187,7 @@ public struct PostCard: View {
             if !post.textAboveMedia && !post.media.isEmpty { textBlock }
 
             ForEach(Array(post.attachments.enumerated()), id: \.offset) { _, attachment in
-                AttachmentView(attachment, accent: accent)
+                AttachmentView(attachment, accent: accent, onVote: actions.vote)
                     .padding(.horizontal, Metrics.cardPadding)
             }
         }

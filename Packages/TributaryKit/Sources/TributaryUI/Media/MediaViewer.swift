@@ -153,55 +153,26 @@ private struct VideoPage: View {
     let isCurrent: Bool
 
     @Environment(\.mediaLoader) private var loader
-    @State private var progress: Double = 0
-    @State private var player: AVPlayer?
+    @State private var controller = InlineVideoController()
 
     var body: some View {
         ZStack {
-            if let player {
-                VideoPlayer(player: player)
-                    .transition(.opacity)
-            } else {
-                RemoteImage(file: still.still, preview: still.preview, contentMode: .fit)
-                    .aspectRatio(CGFloat(still.size.aspectRatio), contentMode: .fit)
-                ProgressRing(progress: progress)
+            RemoteImage(file: still.still, preview: still.preview, contentMode: .fit)
+                .aspectRatio(CGFloat(still.size.aspectRatio), contentMode: .fit)
+            if let player = controller.player {
+                PlayerSurface(player: player, showsControls: true, fills: false)
+                    .opacity(controller.isReady ? 1 : 0)
+                    .animation(.easeOut(duration: 0.25), value: controller.isReady)
             }
+            if !controller.isReady { ProgressView().controlSize(.large).tint(.white) }
         }
-        .task {
-            for await update in loader.download(file, .playback) {
-                switch update {
-                case .downloading(let fraction):
-                    withAnimation(.linear(duration: 0.2)) { progress = fraction }
-                case .completed(let url):
-                    let player = AVPlayer(url: url)
-                    withAnimation(.gentle) { self.player = player }
-                    if isCurrent { player.play() }
-                }
-            }
-        }
-        .onChange(of: isCurrent) { _, current in
-            current ? player?.play() : player?.pause()
-        }
-        .onDisappear { player?.pause() }
+        .onAppear { if isCurrent { play() } }
+        .onChange(of: isCurrent) { _, current in current ? play() : controller.pause() }
+        .onDisappear { controller.stop() }
     }
-}
 
-private struct ProgressRing: View {
-    let progress: Double
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(.white.opacity(0.25), lineWidth: 4)
-            Circle()
-                .trim(from: 0, to: max(progress, 0.02))
-                .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .frame(width: 48, height: 48)
-        .padding(14)
-        .glassEffect(.regular, in: .circle)
-        .accessibilityLabel("Loading video")
-        .accessibilityValue("\(Int(progress * 100)) percent")
+    private func play() {
+        controller.playWithSound(file: file, mimeType: "video/mp4", loader: loader)
     }
 }
 

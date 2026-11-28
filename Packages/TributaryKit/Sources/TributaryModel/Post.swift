@@ -118,3 +118,20 @@ public struct Post: Identifiable, Hashable, Sendable {
         return lhs.anchorMessageID > rhs.anchorMessageID
     }
 }
+
+/// Where the reader was in the feed: the post at the top of the screen.
+public struct FeedAnchor: Codable, Hashable, Sendable {
+    public var chatID: Int64
+    public var key: Int64
+    public var isAlbum: Bool
+    public var date: Date
+
+    public init(post: Post) {
+        self.chatID = post.id.chatID
+        self.key = post.id.key
+        self.isAlbum = post.id.isAlbum
+        self.date = post.date
+    }
+
+    public var postID: Post.ID { Post.ID(chatID: chatID, key: key, isAlbum: isAlbum) }
+}

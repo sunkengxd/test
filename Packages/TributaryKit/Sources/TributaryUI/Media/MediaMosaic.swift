@@ -22,17 +22,22 @@ public struct MediaMosaic: View {
         JustifiedLayout(aspectRatios: media.map { CGFloat($0.size.aspectRatio) }, maxRowHeight: maxRowHeight) {
             ForEach(Array(media.enumerated()), id: \.element.id) { index, item in
                 let hidden = item.hasSpoiler && !revealedSpoilers.contains(item.id)
-                Button {
-                    if hidden {
-                        withAnimation(.gentle) { _ = revealedSpoilers.insert(item.id) }
-                    } else {
-                        onOpen(index)
+                if case .video(let file, let duration, _) = item.kind, !hidden {
+                    // Videos play in place; their own controls handle taps.
+                    VideoTile(item: item, file: file, duration: duration, mimeType: "video/mp4", hidesContent: false)
+                } else {
+                    Button {
+                        if hidden {
+                            withAnimation(.gentle) { _ = revealedSpoilers.insert(item.id) }
+                        } else {
+                            onOpen(index)
+                        }
+                    } label: {
+                        MediaTile(item: item, hidesContent: hidden)
                     }
-                } label: {
-                    MediaTile(item: item, hidesContent: hidden)
+                    .buttonStyle(PressableStyle(scale: 0.98))
+                    .modifier(ZoomSource(id: item.id, namespace: namespace))
                 }
-                .buttonStyle(PressableStyle(scale: 0.98))
-                .modifier(ZoomSource(id: item.id, namespace: namespace))
             }
         }
     }
@@ -59,12 +64,13 @@ private struct ZoomSource: ViewModifier {
 struct MediaTile: View {
     let item: VisualMedia
     let hidesContent: Bool
+    @Environment(\.playbackPolicy) private var policy
 
     var body: some View {
         ZStack {
             RemoteImage(file: item.still, preview: item.preview, priority: .preview)
 
-            if case .animation(let file) = item.kind, !hidesContent {
+            if case .animation(let file) = item.kind, !hidesContent, policy.canAutoplayGIFs {
                 AutoplayClip(file: file)
             }
 

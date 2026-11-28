@@ -75,4 +75,20 @@ private func history(_ spec: [Int64: [Int]]) -> [Int64: [FakeItem]] {
         #expect(page.map(\.date) == [3, 2, 1])
         #expect(await merger.hasMore == false)
     }
+
+    @Test func newerDirectionWalksForwardFromAnAnchorInOrder() async throws {
+        // Each source's "history after the anchor", served oldest first.
+        let data = history([1: [11, 14, 30, 31], 2: [12, 13, 40]])
+        let ascending = data.mapValues { $0.sorted { $0.timelineKey < $1.timelineKey } }
+        let merger = TimelineMerger<FakeItem>(sourceIDs: [1, 2], direction: .newer) { source, cursor in
+            let all = ascending[source] ?? []
+            let start = cursor.flatMap { c in all.firstIndex { $0.id == c.id }.map { $0 + 1 } } ?? 0
+            return Array(all.dropFirst(start).prefix(2))
+        }
+
+        var all: [FakeItem] = []
+        while await merger.hasMore { all += try await merger.nextPage(minimumCount: 2) }
+
+        #expect(all.map(\.date) == [11, 12, 13, 14, 30, 31, 40])
+    }
 }

@@ -28,12 +28,8 @@ public extension FeedViewModel {
                     openURL(url)
                 }
             },
-            showSource: { [weak self] in Task { await self?.setFilter(post.source.id) } }
+            showSource: { [weak self] in Task { await self?.setFilter(post.source.id) } },
+            vote: { [weak self] options in self?.vote(options, on: post) }
         )
-    }
-
-    /// Looks up the freshest copy of a post (reactions and counters change live).
-    func post(withID id: Post.ID) -> Post? {
-        posts.first { $0.id == id } ?? pendingPosts.first { $0.id == id }
     }
 }

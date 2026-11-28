@@ -18,9 +18,12 @@ let package = Package(
         .library(name: "FeatureSources", targets: ["FeatureSources"]),
         .library(name: "FeatureFeed", targets: ["FeatureFeed"]),
         .library(name: "FeatureComments", targets: ["FeatureComments"]),
+        .library(name: "FeatureSettings", targets: ["FeatureSettings"]),
     ],
     dependencies: [
         .package(url: "https://github.com/Swiftgram/TDLibKit", exact: "1.5.2-tdlib-1.8.71-18f0716b"),
+        // Animated (.tgs) stickers.
+        .package(url: "https://github.com/airbnb/lottie-spm", from: "4.5.0"),
     ],
     targets: [
         // Core
@@ -36,13 +39,18 @@ let package = Package(
             swiftSettings: lenient
         ),
         .target(name: "TributaryDesignSystem", swiftSettings: lenient),
-        .target(name: "TributaryUI", dependencies: ["TributaryModel", "TributaryDesignSystem"], swiftSettings: lenient),
+        .target(
+            name: "TributaryUI",
+            dependencies: ["TributaryModel", "TributaryDesignSystem", .product(name: "Lottie", package: "lottie-spm")],
+            swiftSettings: lenient
+        ),
 
         // Features
         .target(name: "FeatureAuth", dependencies: ["TributaryData", "TributaryUI", "TributaryDesignSystem"], swiftSettings: lenient),
         .target(name: "FeatureSources", dependencies: ["TributaryData", "TributaryUI", "TributaryDesignSystem"], swiftSettings: lenient),
         .target(name: "FeatureFeed", dependencies: ["TributaryData", "TributaryUI", "TributaryDesignSystem"], swiftSettings: lenient),
         .target(name: "FeatureComments", dependencies: ["TributaryData", "TributaryUI", "TributaryDesignSystem"], swiftSettings: lenient),
+        .target(name: "FeatureSettings", dependencies: ["TributaryUI", "TributaryDesignSystem"], swiftSettings: lenient),
 
         // Tests
         .testTarget(name: "TributaryDataTests", dependencies: ["TributaryData", "TributaryModel"]),

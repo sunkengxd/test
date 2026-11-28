@@ -32,9 +32,19 @@ public struct Reaction: Hashable, Sendable, Identifiable {
 }
 
 public extension Array where Element == Reaction {
-    /// Optimistically toggles a reaction, keeping the array ordered by count like Telegram does.
+    /// Optimistically toggles a reaction (or adds a Star for `.paid`), keeping the array ordered by count like Telegram does.
     func toggling(_ kind: ReactionKind) -> [Reaction] {
         var result = self
+        if kind == .paid {
+            // Paid reactions only ever add a Star.
+            if let index = result.firstIndex(where: { $0.kind == .paid }) {
+                result[index].count += 1
+                result[index].isChosen = true
+            } else {
+                result.insert(Reaction(kind: .paid, count: 1, isChosen: true), at: 0)
+            }
+            return result
+        }
         if let index = result.firstIndex(where: { $0.kind == kind }) {
             var reaction = result[index]
             reaction.isChosen.toggle()

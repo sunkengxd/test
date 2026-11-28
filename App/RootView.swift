@@ -1,6 +1,7 @@
 import FeatureAuth
 import SwiftUI
 import TributaryDesignSystem
+import TributaryUI
 
 struct RootView: View {
     let appModel: AppModel
@@ -30,5 +31,7 @@ struct RootView: View {
         }
         .animation(.gentle, value: appModel.phase)
         .environment(\.mediaLoader, appModel.mediaLoader)
+        .environment(\.playbackPolicy, appModel.playbackPolicy)
+        .environment(\.audioPlayback, appModel.audioPlayback)
     }
 }

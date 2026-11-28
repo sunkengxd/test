@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import TributaryDesignSystem
 import TributaryModel
@@ -92,7 +93,8 @@ public struct CommentsView: View {
                             loadAvailableReactions: { [model] in await model.availableReactions(for: comment) },
                             onToggleReaction: { kind in withAnimation(.snappyBounce) { model.toggleReaction(kind, on: comment) } },
                             onReply: { withAnimation(.snappyBounce) { model.reply(to: comment) } },
-                            onOpenMedia: { viewer = MediaViewerRequest(media: comment.media, index: $0) }
+                            onOpenMedia: { viewer = MediaViewerRequest(media: comment.media, index: $0) },
+                            onVote: { model.vote($0, in: comment) }
                         )
                         .padding(.horizontal, 12)
                         .id(comment.id)
@@ -135,38 +137,39 @@ public struct CommentsView: View {
 private struct Composer: View {
     @Bindable var model: CommentsViewModel
     @FocusState private var focused: Bool
+    @State private var isPickingPhotos = false
+    @State private var isPickingFiles = false
+    @State private var photoSelection: [PhotosPickerItem] = []
 
     var body: some View {
         VStack(spacing: 8) {
             if let reply = model.replyingTo {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrowshape.turn.up.left.fill")
-                        .foregroundStyle(Color.accentColor)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Reply to \(reply.author.name)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                        Text(reply.text.isEmpty ? String(localized: "Media") : reply.text.string)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Button {
-                        withAnimation(.snappyBounce) { model.cancelReply() }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel reply")
-                }
-                .padding(.horizontal, 16)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                replyBanner(reply)
+                    .padding(.horizontal, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if !model.attachments.isEmpty || model.isPreparingAttachments {
+                attachmentStrip
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             GlassEffectContainer(spacing: 10) {
                 HStack(alignment: .bottom, spacing: 10) {
-                    TextField("Comment", text: $model.draft, axis: .vertical)
+                    Menu {
+                        Button("Photo or Video", systemImage: "photo.on.rectangle") { isPickingPhotos = true }
+                        Button("File", systemImage: "doc") { isPickingFiles = true }
+                    } label: {
+                        Image(systemName: "paperclip")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 30, height: 30)
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Attach")
+
+                    TextField(model.attachments.isEmpty ? "Comment" : "Add a caption", text: $model.draft, axis: .vertical)
                         .lineLimit(1...6)
                         .focused($focused)
                         .textFieldStyle(.plain)
@@ -196,7 +199,108 @@ private struct Composer: View {
         .padding(.vertical, 8)
         .animation(.snappyBounce, value: model.canSend)
         .animation(.snappyBounce, value: model.replyingTo?.id)
+        .animation(.snappyBounce, value: model.attachments)
         .sensoryFeedback(.impact(weight: .medium), trigger: model.sentCount)
         .onChange(of: model.replyingTo?.id) { _, id in if id != nil { focused = true } }
+        .photosPicker(isPresented: $isPickingPhotos, selection: $photoSelection, maxSelectionCount: 10,
+                      matching: .any(of: [.images, .videos]))
+        .onChange(of: photoSelection) { _, items in
+            guard !items.isEmpty else { return }
+            photoSelection = []
+            model.addAttachments { try await AttachmentImport.fromPhotos(items) }
+        }
+        .fileImporter(isPresented: $isPickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            model.addAttachments { try AttachmentImport.fromFiles(urls) }
+        }
+    }
+
+    private func replyBanner(_ reply: Comment) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrowshape.turn.up.left.fill")
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Reply to \(reply.author.name)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(reply.text.isEmpty ? String(localized: "Media") : reply.text.string)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                withAnimation(.snappyBounce) { model.cancelReply() }
+            } label: {
+                Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel reply")
+        }
+    }
+
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(model.attachments) { attachment in
+                    AttachmentThumbnail(attachment: attachment)
+                        .overlay(alignment: .topTrailing) {
+                            Button {
+                                model.removeAttachment(attachment)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.55))
+                                    .font(.title3)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(4)
+                            .accessibilityLabel("Remove attachment")
+                        }
+                        .transition(.scale.combined(with: .opacity))
+                }
+                if model.isPreparingAttachments {
+                    ProgressView()
+                        .frame(width: 72, height: 72)
+                        .background(.quaternary, in: .rect(cornerRadius: 14, style: .continuous))
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .scrollIndicators(.hidden)
+    }
+}
+
+private struct AttachmentThumbnail: View {
+    let attachment: OutgoingAttachment
+    @State private var image: DecodedImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quaternary)
+            switch attachment.kind {
+            case .photo:
+                if let image { image.image.resizable().scaledToFill() }
+            case .video(let duration):
+                Image(systemName: "video.fill").font(.title2).foregroundStyle(.secondary)
+                Text(DurationFormat.clock(duration))
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 6)
+            case .file(let name):
+                VStack(spacing: 4) {
+                    Image(systemName: "doc.fill").font(.title2).foregroundStyle(Color.accentColor)
+                    Text(name).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(6)
+            }
+        }
+        .frame(width: 72, height: 72)
+        .clipShape(.rect(cornerRadius: 14, style: .continuous))
+        .task {
+            if case .photo = attachment.kind {
+                image = await ImagePipeline.decode(url: attachment.url, maxPixelSize: 220)
+            }
+        }
     }
 }

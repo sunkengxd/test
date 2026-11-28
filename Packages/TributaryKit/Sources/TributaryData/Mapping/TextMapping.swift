@@ -44,6 +44,8 @@ private extension StyledText.Span.Style {
         case .textEntityTypeTextUrl(let link):
             guard let url = URL(string: link.url) else { return nil }
             self = .link(url)
+        case .textEntityTypeCustomEmoji(let emoji):
+            self = .customEmoji(id: emoji.customEmojiId.rawValue)
         default:
             return nil
         }
@@ -86,6 +88,7 @@ extension MessageContent {
         case .messageVoiceNote: "Voice message"
         case .messageVideoNote: "Video message"
         case .messageSticker(let content): "\(content.sticker.emoji) Sticker"
+        case .messageAnimatedEmoji(let content): content.emoji
         case .messagePoll(let content): "📊 \(content.poll.question.text)"
         default: "Message"
         }

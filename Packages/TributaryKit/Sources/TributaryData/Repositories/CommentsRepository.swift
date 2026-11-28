@@ -11,6 +11,7 @@ public enum CommentEvent: Sendable {
     case updated(Comment)
     case reactionsChanged(messageID: Int64, [Reaction])
     case deleted([Int64])
+    case pollChanged(PollSummary)
 }
 
 public protocol CommentsRepository: Sendable {
@@ -18,7 +19,8 @@ public protocol CommentsRepository: Sendable {
     /// Comments older than `olderThan` (or the newest ones), oldest first.
     func comments(in thread: CommentThread, olderThan: Int64?) async throws -> [Comment]
     func events(in thread: CommentThread) -> AsyncStream<CommentEvent>
-    func send(_ text: String, replyingTo replyID: Int64?, in thread: CommentThread) async throws -> Comment
+    /// Sends text and/or attachments (as an album when there are several). Returns the pending comments.
+    func send(_ text: String, attachments: [OutgoingAttachment], replyingTo replyID: Int64?, in thread: CommentThread) async throws -> [Comment]
     func markRead(_ comments: [Comment], in thread: CommentThread) async
 }
 
@@ -106,6 +108,9 @@ final class TDLibCommentsRepository: CommentsRepository {
                     case .updateDeleteMessages(let deletion) where deletion.chatId == thread.chatID && deletion.isPermanent:
                         continuation.yield(.deleted(deletion.messageIds))
 
+                    case .updatePoll(let change):
+                        continuation.yield(.pollChanged(PollSummary(change.poll)))
+
                     default:
                         continue
                     }
@@ -116,26 +121,72 @@ final class TDLibCommentsRepository: CommentsRepository {
         }
     }
 
-    func send(_ text: String, replyingTo replyID: Int64?, in thread: CommentThread) async throws -> Comment {
-        let content = InputMessageContent.inputMessageText(InputMessageText(
-            clearDraft: true, linkPreviewOptions: nil, text: FormattedText(entities: [], text: text)
-        ))
+    func send(_ text: String, attachments: [OutgoingAttachment], replyingTo replyID: Int64?, in thread: CommentThread) async throws -> [Comment] {
+        let caption = text.isEmpty ? nil : FormattedText(entities: [], text: text)
         let replyTo = replyID.map {
             InputMessageReplyTo.inputMessageReplyToMessage(
                 InputMessageReplyToMessage(checklistTaskId: 0, messageId: $0, pollOptionId: "", quote: nil)
             )
         }
-        let message = try await td {
-            try await client.api.sendMessage(
-                chatId: thread.chatID,
-                inputMessageContent: content,
-                options: nil,
-                replyMarkup: nil,
-                replyTo: replyTo,
-                topicId: .messageTopicThread(MessageTopicThread(messageThreadId: thread.threadID))
-            )
+        let topic = MessageTopic.messageTopicThread(MessageTopicThread(messageThreadId: thread.threadID))
+
+        // Telegram albums can't mix photos/videos with files, so those go out as separate groups.
+        var groups = [attachments.filter(\.isVisual), attachments.filter { !$0.isVisual }].filter { !$0.isEmpty }
+        if groups.isEmpty { groups = [[]] }
+
+        var sent: [Message] = []
+        for (groupIndex, group) in groups.enumerated() {
+            let groupCaption = groupIndex == 0 ? caption : nil
+            let contents: [InputMessageContent] = group.isEmpty
+                ? [.inputMessageText(InputMessageText(clearDraft: true, linkPreviewOptions: nil,
+                                                      text: caption ?? FormattedText(entities: [], text: "")))]
+                : group.enumerated().map { index, attachment in
+                    Self.content(for: attachment, caption: index == 0 ? groupCaption : nil)
+                }
+
+            if contents.count == 1 {
+                let message = try await td {
+                    try await client.api.sendMessage(chatId: thread.chatID, inputMessageContent: contents[0], options: nil,
+                                                     replyMarkup: nil, replyTo: replyTo, topicId: topic)
+                }
+                sent.append(message)
+            } else {
+                let messages = try await td {
+                    try await client.api.sendMessageAlbum(chatId: thread.chatID, inputMessageContents: contents, options: nil,
+                                                          replyTo: replyTo, topicId: topic)
+                }
+                sent += messages.messages ?? []
+            }
         }
-        return await mapper.comment(from: message, threadID: thread.threadID)
+
+        var comments: [Comment] = []
+        for message in sent { comments.append(await mapper.comment(from: message, threadID: thread.threadID)) }
+        return comments
+    }
+
+    private static func content(for attachment: OutgoingAttachment, caption: FormattedText?) -> InputMessageContent {
+        let file = InputFile.inputFileLocal(InputFileLocal(path: attachment.url.path(percentEncoded: false)))
+        switch attachment.kind {
+        case .photo:
+            return .inputMessagePhoto(InputMessagePhoto(
+                caption: caption, hasSpoiler: false,
+                photo: InputPhoto(addedStickerFileIds: [], height: attachment.size.height, photo: file,
+                                  thumbnail: nil, video: nil, width: attachment.size.width),
+                selfDestructType: nil, showCaptionAboveMedia: false
+            ))
+        case .video(let duration):
+            return .inputMessageVideo(InputMessageVideo(
+                caption: caption, hasSpoiler: false, selfDestructType: nil, showCaptionAboveMedia: false,
+                video: InputVideo(addedStickerFileIds: [], cover: nil, duration: duration, height: attachment.size.height,
+                                  startTimestamp: 0, supportsStreaming: true, thumbnail: nil, video: file,
+                                  width: attachment.size.width)
+            ))
+        case .file:
+            return .inputMessageDocument(InputMessageDocument(
+                caption: caption,
+                document: InputDocument(disableContentTypeDetection: false, document: file, thumbnail: nil)
+            ))
+        }
     }
 
     func markRead(_ comments: [Comment], in thread: CommentThread) async {

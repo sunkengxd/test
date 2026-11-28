@@ -31,8 +31,7 @@ public struct ReactionPicker: View {
                             Button {
                                 onPick(kind)
                             } label: {
-                                Text(kind.glyph)
-                                    .font(.system(size: 26))
+                                ReactionGlyph(kind: kind, size: 30)
                                     .frame(width: 40, height: 40)
                                     .contentShape(.rect)
                             }

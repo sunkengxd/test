@@ -53,37 +53,100 @@ public enum Attachment: Hashable, Sendable {
     case document(name: String, size: Int64, mimeType: String, file: FileRef)
     case audio(title: String, performer: String, duration: Int, file: FileRef)
     case voice(duration: Int, waveform: Data, file: FileRef)
-    case sticker(emoji: String, file: FileRef, size: PixelSize)
+    case sticker(StickerMedia)
     case poll(PollSummary)
     case link(LinkCard)
     case unsupported(label: String)
 }
 
+/// A sticker or custom emoji: a still image plus, when it's animated, the animation file.
+public struct StickerMedia: Hashable, Sendable {
+    public enum Animation: Hashable, Sendable {
+        /// Telegram's gzipped Lottie (.tgs).
+        case lottie(FileRef)
+        /// WebM (VP9). AVFoundation can't decode it, so only the still is shown.
+        case video(FileRef)
+    }
+
+    public var emoji: String
+    public var size: PixelSize
+    /// Static WebP sticker, or the thumbnail of an animated one.
+    public var still: FileRef?
+    public var animation: Animation?
+
+    public init(emoji: String, size: PixelSize, still: FileRef?, animation: Animation?) {
+        self.emoji = emoji
+        self.size = size
+        self.still = still
+        self.animation = animation
+    }
+}
+
 public struct PollSummary: Hashable, Sendable {
-    public struct Option: Hashable, Sendable {
+    public struct Option: Hashable, Sendable, Identifiable {
+        /// TDLib's 0-based option identifier, used when voting.
+        public var index: Int
         public var text: String
         public var votePercentage: Int
+        public var voterCount: Int
         public var isChosen: Bool
+        /// Quiz only: whether this is the right answer (known once results are visible).
+        public var isCorrect: Bool
+        public var id: Int { index }
 
-        public init(text: String, votePercentage: Int, isChosen: Bool) {
+        public init(index: Int, text: String, votePercentage: Int, voterCount: Int, isChosen: Bool, isCorrect: Bool) {
+            self.index = index
             self.text = text
             self.votePercentage = votePercentage
+            self.voterCount = voterCount
             self.isChosen = isChosen
+            self.isCorrect = isCorrect
         }
     }
 
+    public var id: Int64
     public var question: String
+    /// In display order.
     public var options: [Option]
     public var totalVoters: Int
     public var isClosed: Bool
     public var isQuiz: Bool
+    public var isAnonymous: Bool
+    public var allowsMultipleAnswers: Bool
+    public var allowsRevoting: Bool
+    public var explanation: String?
 
-    public init(question: String, options: [Option], totalVoters: Int, isClosed: Bool, isQuiz: Bool) {
+    public init(
+        id: Int64, question: String, options: [Option], totalVoters: Int, isClosed: Bool, isQuiz: Bool,
+        isAnonymous: Bool, allowsMultipleAnswers: Bool, allowsRevoting: Bool, explanation: String?
+    ) {
+        self.id = id
         self.question = question
         self.options = options
         self.totalVoters = totalVoters
         self.isClosed = isClosed
         self.isQuiz = isQuiz
+        self.isAnonymous = isAnonymous
+        self.allowsMultipleAnswers = allowsMultipleAnswers
+        self.allowsRevoting = allowsRevoting
+        self.explanation = explanation
+    }
+
+    public var hasVoted: Bool { options.contains(where: \.isChosen) }
+    public var showsResults: Bool { isClosed || hasVoted }
+}
+
+public extension Array where Element == Attachment {
+    /// Replaces a poll's state everywhere it appears.
+    func replacingPoll(_ poll: PollSummary) -> [Attachment] {
+        map { attachment in
+            if case .poll(let existing) = attachment, existing.id == poll.id { return .poll(poll) }
+            return attachment
+        }
+    }
+
+    func containsPoll(id: Int64) -> Bool {
+        contains { if case .poll(let poll) = $0 { poll.id == id } else { false } }
     }
 }
 

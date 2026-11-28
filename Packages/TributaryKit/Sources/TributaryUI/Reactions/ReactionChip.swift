@@ -11,8 +11,7 @@ struct ReactionChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Text(reaction.kind.glyph)
-                    .font(.system(size: compact ? 14 : 16))
+                ReactionGlyph(kind: reaction.kind, size: compact ? 16 : 19)
                     .keyframeAnimator(initialValue: 1.0, trigger: reaction.isChosen) { content, scale in
                         content.scaleEffect(scale)
                     } keyframes: { _ in
@@ -40,7 +39,35 @@ struct ReactionChip: View {
         .sensoryFeedback(.selection, trigger: reaction.isChosen)
         .accessibilityLabel("\(reaction.kind.glyph), \(reaction.count)")
         .accessibilityAddTraits(reaction.isChosen ? .isSelected : [])
-        .disabled(reaction.kind == .paid)
+    }
+}
+
+/// An emoji, a (possibly animated) custom emoji, or the Star for paid reactions.
+public struct ReactionGlyph: View {
+    let kind: ReactionKind
+    let size: CGFloat
+
+    @Environment(\.mediaLoader) private var loader
+    @State private var sticker: StickerMedia?
+
+    public init(kind: ReactionKind, size: CGFloat) {
+        self.kind = kind
+        self.size = size
+    }
+
+    public var body: some View {
+        Group {
+            if let sticker {
+                StickerView(sticker: sticker)
+            } else {
+                Text(kind.glyph).font(.system(size: size * 0.85))
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: kind) {
+            guard case .custom(let id, _) = kind else { return }
+            sticker = await loader.customEmoji([id])[id]
+        }
     }
 }
 
@@ -53,6 +80,7 @@ public struct ReactionBar: View {
     private let onToggle: (ReactionKind) -> Void
 
     @State private var isPickerPresented = false
+    @State private var isConfirmingStar = false
 
     public init(
         reactions: [Reaction], accent: Color, compact: Bool = false,
@@ -69,8 +97,12 @@ public struct ReactionBar: View {
     public var body: some View {
         FlowLayout(spacing: 6, lineSpacing: 6) {
             ForEach(reactions) { reaction in
-                ReactionChip(reaction: reaction, accent: accent, compact: compact) {
-                    withAnimation(.snappyBounce) { onToggle(reaction.kind) }
+                ReactionChip(reaction: reaction, accent: reaction.kind == .paid ? .orange : accent, compact: compact) {
+                    if reaction.kind == .paid {
+                        isConfirmingStar = true
+                    } else {
+                        withAnimation(.snappyBounce) { onToggle(reaction.kind) }
+                    }
                 }
                 .transition(.scale(scale: 0.5).combined(with: .opacity))
             }
@@ -98,6 +130,13 @@ public struct ReactionBar: View {
                 }
                 .presentationCompactAdaptation(.popover)
             }
+        }
+        .confirmationDialog("Send a Star?", isPresented: $isConfirmingStar, titleVisibility: .visible) {
+            Button("Send ⭐️ 1 Star") {
+                withAnimation(.snappyBounce) { onToggle(.paid) }
+            }
+        } message: {
+            Text("Stars are bought with real money and go to the channel. A sent Star can't be taken back.")
         }
     }
 }

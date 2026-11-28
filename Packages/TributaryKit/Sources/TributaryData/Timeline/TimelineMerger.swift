@@ -21,26 +21,38 @@ public protocol TimelineItem: Sendable {
     var timelineKey: TimelineKey { get }
 }
 
-/// K-way merge of several reverse-chronological, paginated histories into a single one.
+public enum TimelineDirection: Sendable {
+    /// Newest first, walking back in time (the normal feed direction).
+    case older
+    /// Oldest first, walking forward towards the present (filling in above a restored position).
+    case newer
+}
+
+/// K-way merge of several paginated chat histories into a single one.
 ///
-/// Correctness rule: an item may only be emitted once no unfetched item from any source can be
-/// newer than it. Every source's unfetched items are older than the oldest item fetched from it,
-/// so the emission threshold is the *newest* of those "oldest fetched" keys across sources that
-/// still have history. Whatever is buffered at or above the threshold is safe; the source that
-/// defines the threshold is then drained and fetched next.
+/// Correctness rule (shown for `.older`; `.newer` is the mirror image): an item may only be
+/// emitted once no unfetched item from any source can be newer than it. Every source's unfetched
+/// items are older than the oldest item fetched from it, so the emission threshold is the *newest*
+/// of those "oldest fetched" keys across sources that still have history. Whatever is buffered at
+/// or above the threshold is safe; the source that defines the threshold is then drained and
+/// fetched next.
 public actor TimelineMerger<Item: TimelineItem> {
-    public typealias Fetch = @Sendable (_ sourceID: Int64, _ olderThan: Item?) async throws -> [Item]
+    /// Fetches the next batch beyond `cursor` in the merger's direction; `cursor == nil` means
+    /// "start from the beginning" (the present, or a restore anchor).
+    public typealias Fetch = @Sendable (_ sourceID: Int64, _ cursor: Item?) async throws -> [Item]
 
     private struct Cursor {
-        var buffer: [Item] = []      // newest first, not yet emitted
-        var oldest: Item?            // oldest item fetched so far
+        var buffer: [Item] = []      // in emission order, not yet emitted
+        var last: Item?              // furthest item fetched so far
         var isExhausted = false
     }
 
+    public let direction: TimelineDirection
     private var cursors: [Int64: Cursor]
     private let fetch: Fetch
 
-    public init(sourceIDs: [Int64], fetch: @escaping Fetch) {
+    public init(sourceIDs: [Int64], direction: TimelineDirection = .older, fetch: @escaping Fetch) {
+        self.direction = direction
         self.cursors = Dictionary(uniqueKeysWithValues: Set(sourceIDs).map { ($0, Cursor()) })
         self.fetch = fetch
     }
@@ -49,24 +61,30 @@ public actor TimelineMerger<Item: TimelineItem> {
         cursors.values.contains { !$0.isExhausted || !$0.buffer.isEmpty }
     }
 
-    /// Returns at least `minimumCount` items (unless history runs out), strictly older than
-    /// anything returned before, newest first.
+    /// `true` when `a` comes before `b` in emission order.
+    private func precedes(_ a: TimelineKey, _ b: TimelineKey) -> Bool {
+        direction == .older ? a > b : a < b
+    }
+
+    /// Returns at least `minimumCount` items (unless history runs out), each strictly beyond
+    /// anything returned before, in emission order (newest first for `.older`, oldest first for `.newer`).
     public func nextPage(minimumCount: Int) async throws -> [Item] {
         var page: [Item] = []
         while page.count < minimumCount {
             try await refillEmptyBuffers()
 
-            let live = cursors.values.filter { !$0.isExhausted }
-            let threshold = live.compactMap { $0.oldest?.timelineKey }.max()
+            let frontier = cursors.values.filter { !$0.isExhausted }.compactMap { $0.last?.timelineKey }
+            // The least advanced source limits how far we may safely emit.
+            let threshold = frontier.min { precedes($0, $1) }
 
             var ready: [Item] = []
             for id in cursors.keys {
                 while let next = cursors[id]!.buffer.first,
-                      threshold.map({ next.timelineKey >= $0 }) ?? true {
+                      threshold.map({ next.timelineKey == $0 || precedes(next.timelineKey, $0) }) ?? true {
                     ready.append(cursors[id]!.buffer.removeFirst())
                 }
             }
-            page += ready.sorted { $0.timelineKey > $1.timelineKey }
+            page += ready.sorted { precedes($0.timelineKey, $1.timelineKey) }
 
             if !hasMore { break }
         }
@@ -80,8 +98,8 @@ public actor TimelineMerger<Item: TimelineItem> {
         let fetch = self.fetch
         let results = try await withThrowingTaskGroup(of: (Int64, [Item]).self) { group in
             for (id, cursor) in needy {
-                let olderThan = cursor.oldest
-                group.addTask { (id, try await fetch(id, olderThan)) }
+                let last = cursor.last
+                group.addTask { (id, try await fetch(id, last)) }
             }
             var collected: [(Int64, [Item])] = []
             for try await result in group { collected.append(result) }
@@ -90,18 +108,18 @@ public actor TimelineMerger<Item: TimelineItem> {
 
         for (id, items) in results {
             guard var cursor = cursors[id] else { continue }
-            let boundary = cursor.oldest?.timelineKey
-            // Defensive: keep only strictly older items, deduplicated, newest first.
+            let boundary = cursor.last?.timelineKey
+            // Defensive: keep only items strictly beyond the boundary, deduplicated, in emission order.
             var seen = Set<TimelineKey>()
             let fresh = items
-                .filter { item in boundary.map { item.timelineKey < $0 } ?? true }
+                .filter { item in boundary.map { precedes($0, item.timelineKey) } ?? true }
                 .filter { seen.insert($0.timelineKey).inserted }
-                .sorted { $0.timelineKey > $1.timelineKey }
+                .sorted { precedes($0.timelineKey, $1.timelineKey) }
             if fresh.isEmpty {
                 cursor.isExhausted = true
             } else {
                 cursor.buffer += fresh
-                cursor.oldest = fresh.last
+                cursor.last = fresh.last
             }
             cursors[id] = cursor
         }

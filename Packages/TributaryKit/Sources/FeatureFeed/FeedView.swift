@@ -13,7 +13,7 @@ public struct FeedView: View {
     @Environment(\.openURL) private var openURL
     @Namespace private var mediaNamespace
     @State private var viewer: MediaViewerRequest?
-    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var scrollPosition = ScrollPosition(idType: Post.ID.self)
 
     public init(
         model: FeedViewModel, selectedPostID: Post.ID? = nil, showsSourceStrip: Bool,
@@ -32,7 +32,7 @@ public struct FeedView: View {
             .navigationTitle(model.filterSource?.title ?? String(localized: "Feed"))
             .overlay(alignment: .top) { newPostsPill }
             .overlay(alignment: .bottom) { banner }
-            .animation(.snappyBounce, value: model.pendingPosts.count)
+            .animation(.snappyBounce, value: model.unseenAbove.count)
             .animation(.gentle, value: model.banner)
             .mediaViewer($viewer, zoomNamespace: mediaNamespace)
     }
@@ -66,13 +66,6 @@ public struct FeedView: View {
     private var timeline: some View {
         ScrollView {
             LazyVStack(spacing: Metrics.feedSpacing) {
-                if showsSourceStrip, model.sources.count > 1 {
-                    SourceStrip(sources: model.sources, selection: model.filter) { id in
-                        Task { await model.setFilter(id) }
-                    }
-                    .padding(.horizontal, -16)
-                }
-
                 if model.phase == .loading {
                     ForEach(0..<3, id: \.self) { _ in PostPlaceholder() }
                 } else if model.posts.isEmpty {
@@ -80,33 +73,44 @@ public struct FeedView: View {
                                            description: Text("New posts from your sources will show up here."))
                         .padding(.top, 60)
                 } else {
+                    if model.isLoadingNewer { ProgressView().padding(.vertical, 8) }
                     ForEach(model.posts) { post in
                         card(for: post)
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .top).combined(with: .opacity),
-                                removal: .scale(scale: 0.92).combined(with: .opacity)
-                            ))
-                            .onAppear {
-                                model.postAppeared(post)
-                                Task { await model.loadMoreIfNeeded(after: post) }
-                            }
+                            .id(post.id)
                     }
                     footer
                 }
             }
+            // Posts are scroll targets, so the scroll position is tracked by post identity. When posts
+            // are inserted above, the post under the reader's eyes stays exactly where it is.
+            .scrollTargetLayout()
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: Metrics.readableWidth)
             .frame(maxWidth: .infinity)
-            .animation(.gentle, value: model.posts.map(\.id))
         }
-        .scrollPosition($scrollPosition)
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top < 80
-        } action: { _, isAtTop in
-            model.isAtTop = isAtTop
+        .scrollPosition($scrollPosition, anchor: .top)
+        .onScrollTargetVisibilityChange(idType: Post.ID.self, threshold: 0.35) { visible in
+            model.visiblePostsChanged(visible)
+        }
+        .onChange(of: model.scrollRequest) { _, request in
+            guard let request else { return }
+            if request.animated {
+                withAnimation(.gentle) { scrollPosition.scrollTo(id: request.postID, anchor: .top) }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { scrollPosition.scrollTo(id: request.postID, anchor: .top) }
+            }
         }
         .refreshable { await model.refresh() }
+        .safeAreaBar(edge: .top) {
+            if showsSourceStrip, model.sources.count > 1 {
+                SourceStrip(sources: model.sources, selection: model.filter) { id in
+                    Task { await model.setFilter(id) }
+                }
+            }
+        }
     }
 
     private func card(for post: Post) -> some View {
@@ -124,14 +128,14 @@ public struct FeedView: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if model.isLoadingMore || model.hasMore {
+        if model.isLoadingOlder || model.hasOlder {
             ProgressView()
                 .padding(.vertical, 24)
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "checkmark.circle")
                     .font(.title2)
-                Text("You're all caught up")
+                Text("That's everything")
                     .font(.subheadline.weight(.medium))
             }
             .foregroundStyle(.secondary)
@@ -139,30 +143,39 @@ public struct FeedView: View {
         }
     }
 
+    /// Shown while there are posts above the reader they haven't seen. Tapping it is the only way
+    /// the feed scrolls up on its own.
     @ViewBuilder private var newPostsPill: some View {
-        if !model.pendingPosts.isEmpty {
+        let unseen = model.unseenPosts
+        if !unseen.isEmpty || model.hasNewer {
             Button {
-                withAnimation(.gentle) {
-                    model.revealPendingPosts()
-                    scrollPosition.scrollTo(edge: .top)
-                }
+                Task { await model.jumpToLatest() }
             } label: {
                 HStack(spacing: 8) {
-                    AvatarStack(Array(model.pendingPosts.map(\.source.avatar).uniqued().prefix(3)), size: 20)
-                    Text("^[\(model.pendingPosts.count) new post](inflect: true)")
-                        .font(.subheadline.weight(.semibold))
-                        .contentTransition(.numericText(value: Double(model.pendingPosts.count)))
+                    if !unseen.isEmpty {
+                        AvatarStack(Array(unseen.map(\.source.avatar).uniqued().prefix(3)), size: 20)
+                    }
+                    Group {
+                        if unseen.isEmpty {
+                            Text("Jump to latest")
+                        } else {
+                            Text("^[\(unseen.count) new post](inflect: true)\(model.hasNewer ? "+" : "")")
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .contentTransition(.numericText(value: Double(unseen.count)))
                     Image(systemName: "arrow.up")
                         .font(.footnote.weight(.bold))
                 }
-                .padding(.leading, 8).padding(.trailing, 14)
+                .padding(.leading, unseen.isEmpty ? 14 : 8).padding(.trailing, 14)
                 .frame(height: 40)
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .scale(scale: 0.8)).combined(with: .opacity))
-            .sensoryFeedback(.impact(weight: .light), trigger: model.pendingPosts.count)
+            .sensoryFeedback(.impact(weight: .light), trigger: unseen.count) { old, new in new > old }
+            .accessibilityHint("Scrolls to the newest posts")
         }
     }
 

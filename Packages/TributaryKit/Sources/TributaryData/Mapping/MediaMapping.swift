@@ -94,20 +94,17 @@ enum ContentMapping {
             result.attachments.append(.voice(duration: voice.duration, waveform: voice.waveform, file: FileRef(voice.voice)))
 
         case .messageSticker(let content):
-            let sticker = content.sticker
-            let isStatic: Bool = if case .stickerFormatWebp = sticker.format { true } else { false }
-            let file = isStatic ? sticker.sticker : (sticker.thumbnail?.file ?? sticker.sticker)
-            result.attachments.append(.sticker(emoji: sticker.emoji, file: FileRef(file),
-                                               size: PixelSize(width: sticker.width, height: sticker.height)))
+            result.attachments.append(.sticker(StickerMedia(content.sticker)))
+
+        case .messageAnimatedEmoji(let content):
+            if let sticker = content.animatedEmoji.sticker {
+                result.attachments.append(.sticker(StickerMedia(sticker)))
+            } else {
+                result.attachments.append(.unsupported(label: content.emoji))
+            }
 
         case .messagePoll(let content):
-            let poll = content.poll
-            let isQuiz: Bool = if case .pollTypeQuiz = poll.type { true } else { false }
-            result.attachments.append(.poll(PollSummary(
-                question: poll.question.text,
-                options: poll.options.map { .init(text: $0.text.text, votePercentage: $0.votePercentage, isChosen: $0.isChosen) },
-                totalVoters: poll.totalVoterCount, isClosed: poll.isClosed, isQuiz: isQuiz
-            )))
+            result.attachments.append(.poll(PollSummary(content.poll)))
 
         case .messageLocation, .messageVenue:
             result.attachments.append(.unsupported(label: "📍 Location"))
@@ -141,6 +138,49 @@ private extension LinkCard {
             title: preview.title,
             summary: preview.description.text,
             image: photo?.feedSize.map { FileRef($0.photo) }
+        )
+    }
+}
+
+extension StickerMedia {
+    init(_ sticker: Sticker) {
+        let thumbnail = sticker.thumbnail.map { FileRef($0.file) }
+        switch sticker.format {
+        case .stickerFormatWebp:
+            self.init(emoji: sticker.emoji, size: PixelSize(width: sticker.width, height: sticker.height),
+                      still: FileRef(sticker.sticker), animation: nil)
+        case .stickerFormatTgs:
+            self.init(emoji: sticker.emoji, size: PixelSize(width: sticker.width, height: sticker.height),
+                      still: thumbnail, animation: .lottie(FileRef(sticker.sticker)))
+        case .stickerFormatWebm:
+            self.init(emoji: sticker.emoji, size: PixelSize(width: sticker.width, height: sticker.height),
+                      still: thumbnail, animation: .video(FileRef(sticker.sticker)))
+        }
+    }
+}
+
+extension PollSummary {
+    init(_ poll: TDLibKit.Poll) {
+        var correct: Set<Int> = []
+        var explanation: String?
+        var isQuiz = false
+        if case .pollTypeQuiz(let quiz) = poll.type {
+            isQuiz = true
+            correct = Set(quiz.correctOptionIds)
+            explanation = quiz.explanation.text.isEmpty ? nil : quiz.explanation.text
+        }
+        let options = poll.options.enumerated().map { index, option in
+            Option(index: index, text: option.text.text, votePercentage: option.votePercentage,
+                   voterCount: option.voterCount, isChosen: option.isChosen, isCorrect: correct.contains(index))
+        }
+        let ordered = poll.optionOrder.isEmpty ? options : poll.optionOrder.compactMap { index in
+            options.indices.contains(index) ? options[index] : nil
+        }
+        self.init(
+            id: poll.id.rawValue, question: poll.question.text, options: ordered, totalVoters: poll.totalVoterCount,
+            isClosed: poll.isClosed, isQuiz: isQuiz, isAnonymous: poll.isAnonymous,
+            allowsMultipleAnswers: poll.allowsMultipleAnswers, allowsRevoting: poll.allowsRevoting,
+            explanation: explanation
         )
     }
 }

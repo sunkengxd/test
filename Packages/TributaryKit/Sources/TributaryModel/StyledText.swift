@@ -14,6 +14,8 @@ public struct StyledText: Hashable, Sendable {
             case hashtag
             case email
             case phone
+            /// The text under the span is the fallback emoji.
+            case customEmoji(id: Int64)
         }
 
         public let offset: Int
@@ -38,4 +40,8 @@ public struct StyledText: Hashable, Sendable {
     public static let empty = StyledText("")
     public var isEmpty: Bool { string.isEmpty }
     public var hasSpoilers: Bool { spans.contains { $0.style == .spoiler } }
+
+    public var customEmojiIDs: [Int64] {
+        spans.compactMap { if case .customEmoji(let id) = $0.style { id } else { nil } }
+    }
 }

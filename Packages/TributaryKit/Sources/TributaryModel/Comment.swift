@@ -64,3 +64,29 @@ public struct CommentThread: Hashable, Sendable {
         self.totalCount = totalCount
     }
 }
+
+/// A local file the user picked to send with a comment.
+public struct OutgoingAttachment: Identifiable, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case photo
+        case video(duration: Int)
+        case file(name: String)
+    }
+
+    public let id: UUID
+    /// A copy inside the app's temporary directory (TDLib uploads it from there).
+    public var url: URL
+    public var kind: Kind
+    public var size: PixelSize
+
+    public init(id: UUID = UUID(), url: URL, kind: Kind, size: PixelSize) {
+        self.id = id
+        self.url = url
+        self.kind = kind
+        self.size = size
+    }
+
+    public var isVisual: Bool {
+        if case .file = kind { false } else { true }
+    }
+}

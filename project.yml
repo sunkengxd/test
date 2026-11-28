@@ -50,5 +50,5 @@ targets:
         TelegramAPIHash: $(TELEGRAM_API_HASH)
     dependencies:
       - package: TributaryKit
-        products: [TributaryModel, TributaryData, TributaryTelegram, TributaryDesignSystem, TributaryUI, FeatureAuth, FeatureSources, FeatureFeed, FeatureComments]
+        products: [TributaryModel, TributaryData, TributaryTelegram, TributaryDesignSystem, TributaryUI, FeatureAuth, FeatureSources, FeatureFeed, FeatureComments, FeatureSettings]
 

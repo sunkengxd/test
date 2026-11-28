@@ -13,6 +13,9 @@ public enum DownloadPriority: Int, Sendable {
 public protocol MediaRepository: Sendable {
     /// Progress updates, ending with `.completed` (or finishing early on failure).
     func download(_ file: FileRef, priority: DownloadPriority) -> AsyncStream<DownloadProgress>
+    /// Downloads (only) the given byte range if needed and returns it. Used to stream video.
+    func read(_ file: FileRef, offset: Int64, length: Int64) async throws -> Data
+    func customEmoji(_ ids: [Int64]) async -> [Int64: StickerMedia]
 }
 
 public extension MediaRepository {
@@ -26,9 +29,16 @@ public extension MediaRepository {
 
 final class TDLibMediaRepository: MediaRepository {
     private let client: TelegramClient
+    private let rangeQueue = PerFileQueue()
+    private let customEmojiRepository: CustomEmojiRepository
 
-    init(client: TelegramClient) {
+    init(client: TelegramClient, customEmoji: CustomEmojiRepository) {
         self.client = client
+        self.customEmojiRepository = customEmoji
+    }
+
+    func customEmoji(_ ids: [Int64]) async -> [Int64: StickerMedia] {
+        await customEmojiRepository.stickers(for: ids)
     }
 
     func download(_ file: FileRef, priority: DownloadPriority) -> AsyncStream<DownloadProgress> {
@@ -71,6 +81,63 @@ final class TDLibMediaRepository: MediaRepository {
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+extension TDLibMediaRepository {
+    func read(_ file: FileRef, offset: Int64, length: Int64) async throws -> Data {
+        if let path = file.localPath, FileManager.default.fileExists(atPath: path) {
+            return try Self.readBytes(path: path, offset: offset, length: length)
+        }
+        let api = client.api!
+        // TDLib downloads one range per file at a time, so concurrent player requests are serialized.
+        return try await rangeQueue.run(file.id) {
+            try await td {
+                _ = try await api.downloadFile(
+                    fileId: file.id, limit: length, offset: offset, priority: DownloadPriority.playback.rawValue, synchronous: false)
+                var state = try await api.getFile(fileId: file.id)
+                while true {
+                    try Task.checkCancellation()
+                    let available = try await api.getFileDownloadedPrefixSize(fileId: file.id, offset: offset).size
+                    let remaining = max(state.size, state.expectedSize) - offset
+                    if available >= min(length, remaining) || state.local.isDownloadingCompleted { break }
+                    if !state.local.isDownloadingActive {
+                        // TDLib stopped (e.g. another range was requested in between): ask again.
+                        _ = try await api.downloadFile(
+                            fileId: file.id, limit: length, offset: offset, priority: DownloadPriority.playback.rawValue, synchronous: false)
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                    state = try await api.getFile(fileId: file.id)
+                }
+                return try Self.readBytes(path: state.local.path, offset: offset, length: length)
+            }
+        }
+    }
+
+    private static func readBytes(path: String, offset: Int64, length: Int64) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: URL(filePath: path))
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(offset))
+        return try handle.read(upToCount: Int(length)) ?? Data()
+    }
+}
+
+/// Runs operations for the same key one after another.
+private actor PerFileQueue {
+    private var tails: [Int: Task<Void, Never>] = [:]
+
+    func run<T: Sendable>(_ key: Int, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        let previous = tails[key]
+        let task = Task<T, Swift.Error> {
+            await previous?.value
+            return try await operation()
+        }
+        tails[key] = Task { _ = try? await task.value }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 }

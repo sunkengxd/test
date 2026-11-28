@@ -17,6 +17,8 @@ final class AppModel {
 
     private(set) var phase: Phase
     private(set) var container: DataContainer?
+    let playbackPolicy = PlaybackPolicy()
+    let audioPlayback = AudioPlaybackController()
     private var client: TelegramClient?
     private var authTask: Task<Void, Never>?
     private let configuration: TelegramConfiguration?
@@ -29,12 +31,15 @@ final class AppModel {
 
     var mediaLoader: MediaLoader {
         guard let media = container?.media else { return .unavailable }
-        return MediaLoader { file, priority in
-            media.download(file, priority: DownloadPriority(priority))
-        }
+        return MediaLoader(
+            download: { file, priority in media.download(file, priority: DownloadPriority(priority)) },
+            readRange: { file, offset, length in try? await media.read(file, offset: offset, length: length) },
+            customEmoji: { ids in await media.customEmoji(ids) }
+        )
     }
 
     func logOut() async {
+        audioPlayback.stop()
         try? await container?.auth.logOut()
     }
 

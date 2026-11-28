@@ -22,7 +22,8 @@ struct MainView: View {
     init(container: DataContainer, appModel: AppModel) {
         self.container = container
         self.appModel = appModel
-        _feed = State(initialValue: FeedViewModel(feed: container.feed, sources: container.sources, reactions: container.reactions))
+        _feed = State(initialValue: FeedViewModel(feed: container.feed, sources: container.sources,
+                                                    reactions: container.reactions, polls: container.polls))
     }
 
     private var isCompact: Bool {
@@ -115,7 +116,8 @@ private struct CommentsScreen: View {
     init(post: Post, feed: FeedViewModel, container: DataContainer) {
         self.post = post
         self.feed = feed
-        _model = State(initialValue: CommentsViewModel(postID: post.id, comments: container.comments, reactions: container.reactions))
+        _model = State(initialValue: CommentsViewModel(postID: post.id, comments: container.comments,
+                                                         reactions: container.reactions, polls: container.polls))
     }
 
     var body: some View {

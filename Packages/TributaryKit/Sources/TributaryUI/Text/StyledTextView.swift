@@ -47,7 +47,7 @@ public extension StyledText {
             case .spoiler where !revealSpoilers:
                 result[range].foregroundColor = Color.clear
                 result[range].backgroundColor = Color.secondary.opacity(0.35)
-            case .spoiler:
+            case .spoiler, .customEmoji:
                 break
             }
         }
@@ -63,11 +63,60 @@ public struct StyledTextView: View {
 
     @State private var revealSpoilers = false
     @State private var isExpanded = false
+    @State private var emojiImages: [Int64: DecodedImage] = [:]
+    @ScaledMetric(relativeTo: .body) private var emojiSize: CGFloat = 20
+    @Environment(\.mediaLoader) private var loader
 
     public init(_ text: StyledText, accent: Color = .accentColor, collapsedLineLimit: Int? = nil) {
         self.text = text
         self.accent = accent
         self.collapsedLineLimit = collapsedLineLimit
+    }
+
+    /// The text with custom emoji spliced in as inline images (falling back to the plain emoji
+    /// characters until they've loaded).
+    private var composedText: Text {
+        let attributed = text.attributed(accent: accent, revealSpoilers: revealSpoilers)
+        guard !emojiImages.isEmpty else { return Text(attributed) }
+
+        let utf16 = text.string.utf16
+        let emojiSpans = text.spans
+            .compactMap { span -> (StyledText.Span, Int64)? in
+                if case .customEmoji(let id) = span.style { (span, id) } else { nil }
+            }
+            .sorted { $0.0.offset < $1.0.offset }
+
+        var result = Text(verbatim: "")
+        var cursor = attributed.startIndex
+        for (span, id) in emojiSpans {
+            guard
+                let image = emojiImages[id],
+                let start = utf16.index(utf16.startIndex, offsetBy: span.offset, limitedBy: utf16.endIndex),
+                let end = utf16.index(start, offsetBy: span.length, limitedBy: utf16.endIndex),
+                let range = Range(start..<end, in: attributed),
+                range.lowerBound >= cursor
+            else { continue }
+            let before = Text(AttributedString(attributed[cursor..<range.lowerBound]))
+            let emoji = Text(Image(decorative: image.cgImage, scale: CGFloat(image.cgImage.width) / emojiSize))
+                .baselineOffset(-emojiSize * 0.2)
+            result = Text("\(result)\(before)\(emoji)")
+            cursor = range.upperBound
+        }
+        let rest = Text(AttributedString(attributed[cursor..<attributed.endIndex]))
+        return Text("\(result)\(rest)")
+    }
+
+    private func loadCustomEmoji() async {
+        let ids = text.customEmojiIDs
+        guard !ids.isEmpty else { return }
+        let stickers = await loader.customEmoji(ids)
+        var images: [Int64: DecodedImage] = [:]
+        for (id, sticker) in stickers {
+            guard let still = sticker.still, let url = await loader.url(for: still, priority: .avatar),
+                  let image = await ImagePipeline.decode(url: url, maxPixelSize: 96) else { continue }
+            images[id] = image
+        }
+        withAnimation(.easeOut(duration: 0.2)) { emojiImages = images }
     }
 
     private var isCollapsible: Bool {
@@ -76,7 +125,7 @@ public struct StyledTextView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(text.attributed(accent: accent, revealSpoilers: revealSpoilers))
+            composedText
                 .lineLimit(isCollapsible && !isExpanded ? collapsedLineLimit : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .tint(accent)
@@ -87,6 +136,7 @@ public struct StyledTextView: View {
                 #if os(macOS)
                 .textSelection(.enabled)
                 #endif
+                .task(id: text.customEmojiIDs) { await loadCustomEmoji() }
 
             if isCollapsible {
                 Button(isExpanded ? "Show less" : "Show more") {

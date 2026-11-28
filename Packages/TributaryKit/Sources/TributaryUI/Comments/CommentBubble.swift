@@ -20,13 +20,15 @@ public struct CommentBubble: View {
     private let onToggleReaction: (ReactionKind) -> Void
     private let onReply: () -> Void
     private let onOpenMedia: (Int) -> Void
+    private let onVote: ([Int]) -> Void
 
     public init(
         comment: Comment, replyPreview: ReplyPreview?, grouping: BubbleGrouping,
         loadAvailableReactions: @escaping @Sendable () async -> [ReactionKind],
         onToggleReaction: @escaping (ReactionKind) -> Void,
         onReply: @escaping () -> Void,
-        onOpenMedia: @escaping (Int) -> Void
+        onOpenMedia: @escaping (Int) -> Void,
+        onVote: @escaping ([Int]) -> Void = { _ in }
     ) {
         self.comment = comment
         self.replyPreview = replyPreview
@@ -35,6 +37,7 @@ public struct CommentBubble: View {
         self.onToggleReaction = onToggleReaction
         self.onReply = onReply
         self.onOpenMedia = onOpenMedia
+        self.onVote = onVote
     }
 
     @Environment(\.colorScheme) private var colorScheme
@@ -103,7 +106,7 @@ public struct CommentBubble: View {
             }
 
             ForEach(Array(comment.attachments.enumerated()), id: \.offset) { _, attachment in
-                AttachmentView(attachment, accent: isOutgoing ? .white : nameColor)
+                AttachmentView(attachment, accent: isOutgoing ? .white : nameColor, onVote: onVote)
                     .frame(maxWidth: 280)
             }
 
