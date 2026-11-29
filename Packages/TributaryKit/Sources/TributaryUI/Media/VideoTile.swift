@@ -61,7 +61,7 @@ struct VideoTile: View {
             }
         }
         .animation(.snappyBounce, value: controller.mode)
-        .onScrollVisibilityChange(threshold: 0.6) { visible in
+        .onFeedVisibilityChange(threshold: 0.6) { visible in
             if visible {
                 InlineVideoFocus.shared.becameVisible(focusID, activate: activate, deactivate: controller.leftScreen)
             } else {

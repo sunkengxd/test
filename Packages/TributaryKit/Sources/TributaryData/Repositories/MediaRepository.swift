@@ -2,6 +2,11 @@ import Foundation
 @preconcurrency import TDLibKit
 import TributaryModel
 import TributaryTelegram
+import os
+
+enum MediaLog {
+    static let logger = Logger(subsystem: "app.tributary", category: "Media")
+}
 
 public enum DownloadPriority: Int, Sendable {
     /// Ahead of the reader, in the background.
@@ -96,16 +101,50 @@ final class TDLibMediaRepository: MediaRepository {
                 }
 
                 await client.waitUntilAuthorized()
-                guard let started = try? await Self.startDownload(file, priority: priority, client: client) else {
+                let started: TDLibKit.File
+                do {
+                    started = try await Self.startDownload(file, priority: priority, client: client)
+                } catch {
+                    if !Task.isCancelled {
+                        MediaLog.logger.error("downloadFile(\(file.cacheKey, privacy: .public)) failed: \(String(describing: error), privacy: .public)")
+                    }
                     continuation.finish()
                     return
                 }
                 if report(started) { continuation.finish(); return }
 
-                for await update in updates {
-                    guard case .updateFile(let change) = update.value, change.file.id == started.id else { continue }
-                    if report(change.file) { break }
-                    if !change.file.local.isDownloadingActive, !change.file.local.canBeDownloaded { break }
+                // TDLib can merge two records of the same Telegram file, after which its updates carry
+                // the other id: match on the unique remote id too, and check the file's state every
+                // second in case an update was missed anyway.
+                let id = started.id
+                let uniqueID = started.remote.uniqueId
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        for await update in updates {
+                            guard case .updateFile(let change) = update.value,
+                                  change.file.id == id || (!uniqueID.isEmpty && change.file.remote.uniqueId == uniqueID)
+                            else { continue }
+                            if report(change.file) { return }
+                            if !change.file.local.isDownloadingActive, !change.file.local.canBeDownloaded {
+                                MediaLog.logger.error("File \(file.cacheKey, privacy: .public) can't be downloaded")
+                                return
+                            }
+                        }
+                    }
+                    group.addTask {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(1))
+                            guard let state = try? await client.api.getFile(fileId: id) else { continue }
+                            if report(state) { return }
+                            if !state.local.isDownloadingActive, state.local.canBeDownloaded {
+                                // Stopped without finishing (e.g. superseded by another request): resume.
+                                _ = try? await client.api.downloadFile(fileId: id, limit: 0, offset: 0,
+                                                                      priority: priority.rawValue, synchronous: false)
+                            }
+                        }
+                    }
+                    await group.next()
+                    group.cancelAll()
                 }
                 continuation.finish()
             }

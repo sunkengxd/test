@@ -74,7 +74,40 @@ public struct FeedView: View {
         }
     }
 
-    private var timeline: some View {
+    @ViewBuilder private var timeline: some View {
+        #if os(iOS)
+        if model.phase == .loaded, !model.posts.isEmpty {
+            FeedCollectionView(
+                posts: model.posts,
+                selectedPostID: selectedPostID,
+                header: showsSourceStrip && model.sources.count > 1 ? AnyView(sourceStrip) : nil,
+                footer: AnyView(footer.frame(maxWidth: .infinity)),
+                scrollRequest: model.scrollRequest,
+                cell: { AnyView(card(for: $0)) },
+                onVisiblePostsChanged: { visible in
+                    model.visiblePostsChanged(visible)
+                    prefetchBelow(visible)
+                },
+                onRefresh: { await model.refresh() }
+            )
+            .ignoresSafeArea(edges: .vertical)
+        } else {
+            swiftUITimeline
+        }
+        #else
+        swiftUITimeline
+        #endif
+    }
+
+    private var sourceStrip: some View {
+        SourceStrip(sources: model.sources, selection: model.filter) { id in
+            Task { await model.setFilter(id) }
+        }
+        .padding(.top, 4)
+    }
+
+    /// SwiftUI's own scroll view: the Mac feed, and loading/empty states everywhere.
+    private var swiftUITimeline: some View {
         ScrollView {
             // The strip is ordinary scroll content, so it moves with the large title, collapses
             // with it and follows the refresh control. It sits outside the scroll-target layout:

@@ -33,7 +33,13 @@ enum StickerAnimationLoader {
         switch sticker.animation {
         case .lottie(let file):
             guard let url = await loader.url(for: file, priority: .full) else {
-                AnimationLog.logger.error("One-shot: download failed for file \(file.cacheKey, privacy: .public)")
+                // A cancelled load (the view went away) isn't a failure.
+                if !Task.isCancelled {
+                    // A cancelled load (the view went away) isn't a failure.
+                if !Task.isCancelled {
+                    AnimationLog.logger.error("One-shot: download failed for file \(file.cacheKey, privacy: .public)")
+                }
+                }
                 return nil
             }
             let key = "tgs-\(file.cacheKey)"

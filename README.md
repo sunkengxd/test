@@ -83,6 +83,10 @@ The app drops to platform views where SwiftUI falls short:
 - Looping GIFs use an `AVPlayerLayer` hosted in a `UIViewRepresentable` / `NSViewRepresentable`.
 - Inline videos use `AVPlayerViewController` (iOS) or `AVPlayerView` (macOS), because SwiftUI's `VideoPlayer`
   can't hide its controls on demand and has no full-screen or Picture in Picture button.
+- The iOS feed is a `UICollectionView` (SwiftUI cells via `UIHostingConfiguration`) with a custom layout. SwiftUI's
+  lazy stacks keep the content offset when posts are inserted above, so the post you're reading would move; the
+  layout instead shifts the offset by exactly the change above you, and rows above the screen that resize push
+  the offset rather than the visible content.
 - Text containing custom emoji, and the comment composer, use TextKit 2 (`UITextView` / `NSTextView`). Each emoji
   is an attachment view, so it can animate inline without re-rendering the text.
 
