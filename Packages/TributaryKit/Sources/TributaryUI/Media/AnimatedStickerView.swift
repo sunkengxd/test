@@ -32,17 +32,24 @@ enum StickerAnimationLoader {
     static func oneShot(for sticker: StickerMedia, pixels: Int, loader: MediaLoader) async -> SharedAnimation? {
         switch sticker.animation {
         case .lottie(let file):
-            guard let url = await loader.url(for: file, priority: .full) else { return nil }
+            guard let url = await loader.url(for: file, priority: .full) else {
+                AnimationLog.logger.error("One-shot: download failed for file \(file.cacheKey, privacy: .public)")
+                return nil
+            }
             let key = "tgs-\(file.cacheKey)"
             return await AnimationStore.shared.oneShot(pixelWidth: pixels, pixelHeight: pixels) {
                 AnimationDecoders.lottie(tgsAt: url, cacheKey: key)
             }
         case .video(let file):
-            guard let url = await loader.url(for: file, priority: .full) else { return nil }
+            guard let url = await loader.url(for: file, priority: .full) else {
+                AnimationLog.logger.error("One-shot: download failed for file \(file.cacheKey, privacy: .public)")
+                return nil
+            }
             return await AnimationStore.shared.oneShot(pixelWidth: pixels, pixelHeight: pixels) {
                 AnimationDecoders.webm(at: url)
             }
         case nil:
+            AnimationLog.logger.error("One-shot: sticker \(sticker.emoji, privacy: .public) has no animation")
             return nil
         }
     }

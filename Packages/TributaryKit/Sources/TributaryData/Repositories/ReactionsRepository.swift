@@ -2,6 +2,11 @@ import Foundation
 @preconcurrency import TDLibKit
 import TributaryModel
 import TributaryTelegram
+import os
+
+private enum AnimationLog {
+    static let logger = Logger(subsystem: "app.tributary", category: "Animation")
+}
 
 public protocol ReactionsRepository: Sendable {
     func availableReactions(chatID: Int64, messageID: Int64) async throws -> [ReactionKind]
@@ -27,7 +32,13 @@ final class TDLibReactionsRepository: ReactionsRepository {
         let animations: ReactionAnimations?
         switch kind {
         case .emoji(let emoji):
-            guard let reaction = try? await client.api.getEmojiReaction(emoji: emoji) else { return nil }
+            let reaction: EmojiReaction
+            do {
+                reaction = try await client.api.getEmojiReaction(emoji: emoji)
+            } catch {
+                AnimationLog.logger.error("getEmojiReaction(\(emoji, privacy: .public)) failed: \(String(describing: error), privacy: .public)")
+                return nil
+            }
             animations = ReactionAnimations(
                 staticIcon: StickerMedia(reaction.staticIcon),
                 appear: StickerMedia(reaction.appearAnimation),

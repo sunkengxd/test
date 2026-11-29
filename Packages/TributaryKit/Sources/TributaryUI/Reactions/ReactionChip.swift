@@ -1,9 +1,12 @@
 import SwiftUI
+import TributaryAnimation
 import TributaryDesignSystem
 import TributaryModel
 
-/// Remembers reactions the reader just made, so only those play the activate + effect animation:
-/// not chips that scroll into view already chosen, nor changes coming from other devices.
+/// Reactions the reader just made somewhere other than the chip itself (the picker, a
+/// double-tap, a context menu). The chip that ends up showing that reaction finds the entry when
+/// it appears or becomes chosen, and plays the animation. Chips that scroll into view already
+/// chosen, or change because of another device, find nothing.
 @MainActor
 final class ReactionCelebrations {
     static let shared = ReactionCelebrations()
@@ -15,8 +18,9 @@ final class ReactionCelebrations {
         pending[key] = (kind, .now)
     }
 
-    func consume(_ kind: ReactionKind, for key: String) -> Bool {
-        guard let entry = pending[key], Date.now.timeIntervalSince(entry.at) < 5,
+    /// True (once) if the reader just made this reaction on this message.
+    func take(_ kind: ReactionKind, for key: String) -> Bool {
+        guard let entry = pending[key], Date.now.timeIntervalSince(entry.at) < 4,
               entry.kind == nil || entry.kind == kind else { return false }
         pending[key] = nil
         return true
@@ -36,11 +40,17 @@ struct ReactionChip: View {
     /// Non-nil while the activate/effect animation plays.
     @State private var celebration: UUID?
     @State private var fallbackBounce = 0
+    /// Set synchronously when a celebration starts, so one reaction never plays twice.
+    @State private var isStartingCelebration = false
 
     private var glyphSize: CGFloat { compact ? 17 : 20 }
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            // A tap on the chip itself: start right away, without waiting for the data round trip.
+            if !reaction.isChosen, reaction.kind != .paid { startCelebration() }
+            action()
+        } label: {
             HStack(spacing: 4) {
                 ReactionGlyph(kind: reaction.kind, size: glyphSize, animations: animations)
                     .opacity(celebration == nil ? 1 : 0)
@@ -84,7 +94,7 @@ struct ReactionChip: View {
             if chosen { celebrateIfExpected() }
         }
         .onAppear {
-            // A chip that appears already chosen was just added by the reader (or was already there).
+            // A chip that appears already chosen may have just been added by the reader.
             if reaction.isChosen { celebrateIfExpected() }
         }
         .accessibilityLabel("\(reaction.kind.glyph), \(reaction.count)")
@@ -92,11 +102,35 @@ struct ReactionChip: View {
     }
 
     private func celebrateIfExpected() {
-        guard let celebrationKey, ReactionCelebrations.shared.consume(reaction.kind, for: celebrationKey) else { return }
-        if policy.canAnimateStickers, let animations, animations.activate != nil || animations.effect != nil {
+        guard let celebrationKey, ReactionCelebrations.shared.take(reaction.kind, for: celebrationKey) else { return }
+        startCelebration()
+    }
+
+    /// Plays Telegram's activate + effect animation, waiting for the assets if they're still loading
+    /// (a chip added by the picker or a double-tap appears before its assets arrive).
+    private func startCelebration() {
+        guard !isStartingCelebration, celebration == nil else { return }
+        isStartingCelebration = true
+        let kind = reaction.kind
+        Task {
+            defer { isStartingCelebration = false }
+            let assets: ReactionAnimations?
+            if let animations {
+                assets = animations
+            } else {
+                assets = await loader.reactionAnimations(kind)
+            }
+            animations = assets
+            guard policy.canAnimateStickers else {
+                fallbackBounce += 1
+                return
+            }
+            guard let assets, assets.activate != nil || assets.effect != nil else {
+                AnimationLog.logger.notice("No reaction animations for \(kind.glyph, privacy: .public); bouncing instead")
+                fallbackBounce += 1
+                return
+            }
             celebration = UUID()
-        } else {
-            fallbackBounce += 1
         }
     }
 }
@@ -197,8 +231,11 @@ public struct ReactionBar: View {
         self.onToggle = onToggle
     }
 
-    private func react(_ kind: ReactionKind) {
-        if let celebrationKey, !(reactions.first { $0.kind == kind }?.isChosen ?? false) {
+    /// Chips start their own animation on tap; reactions picked elsewhere leave a note for the
+    /// chip that will show them.
+    private func react(_ kind: ReactionKind, fromChip: Bool) {
+        let isChosen = reactions.first(where: { $0.kind == kind })?.isChosen ?? false
+        if !fromChip, !isChosen, let celebrationKey {
             ReactionCelebrations.shared.expect(kind, for: celebrationKey)
         }
         withAnimation(.snappyBounce) { onToggle(kind) }
@@ -209,7 +246,7 @@ public struct ReactionBar: View {
             ForEach(reactions) { reaction in
                 ReactionChip(reaction: reaction, accent: reaction.kind == .paid ? .orange : accent,
                              compact: compact, celebrationKey: celebrationKey) {
-                    if reaction.kind == .paid { isConfirmingStar = true } else { react(reaction.kind) }
+                    if reaction.kind == .paid { isConfirmingStar = true } else { react(reaction.kind, fromChip: true) }
                 }
                 .transition(.scale(scale: 0.5).combined(with: .opacity))
             }
@@ -233,7 +270,7 @@ public struct ReactionBar: View {
             .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
                 ReactionPicker(load: loadAvailable) { kind in
                     isPickerPresented = false
-                    react(kind)
+                    react(kind, fromChip: false)
                 }
                 .presentationCompactAdaptation(.popover)
             }
