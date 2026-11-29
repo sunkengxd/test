@@ -14,13 +14,13 @@ enum StickerAnimationLoader {
         switch sticker.animation {
         case .lottie(let file):
             guard let url = await loader.url(for: file, priority: .preview) else { return nil }
-            let key = "tgs-\(file.id)"
+            let key = "tgs-\(file.cacheKey)"
             return await AnimationStore.shared.animation(key: key, pixelWidth: pixels, pixelHeight: pixels) {
                 AnimationDecoders.lottie(tgsAt: url, cacheKey: key)
             }
         case .video(let file):
             guard let url = await loader.url(for: file, priority: .preview) else { return nil }
-            return await AnimationStore.shared.animation(key: "webm-\(file.id)", pixelWidth: pixels, pixelHeight: pixels) {
+            return await AnimationStore.shared.animation(key: "webm-\(file.cacheKey)", pixelWidth: pixels, pixelHeight: pixels) {
                 AnimationDecoders.webm(at: url)
             }
         case nil:

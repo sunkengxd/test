@@ -14,7 +14,7 @@ public struct FeedView: View {
     @Environment(\.mediaLoader) private var mediaLoader
     @Namespace private var mediaNamespace
     @State private var viewer: MediaViewerRequest?
-    @State private var scrollPosition = ScrollPosition(idType: Post.ID.self)
+    @State private var scrollPosition: ScrollPosition
 
     public init(
         model: FeedViewModel, selectedPostID: Post.ID? = nil, showsSourceStrip: Bool,
@@ -25,16 +25,26 @@ public struct FeedView: View {
         self.showsSourceStrip = showsSourceStrip
         self.onOpenComments = onOpenComments
         self.onManageSources = onManageSources
+        // Start out tracking the restored post, not the top edge. Tracked by identity, the post
+        // stays where it is when newer posts are inserted above it; tracking the edge, the scroll
+        // view would stay at the top and show the new posts instead.
+        _scrollPosition = State(initialValue: model.posts.first.map { ScrollPosition(id: $0.id, anchor: .top) }
+            ?? ScrollPosition(idType: Post.ID.self))
     }
 
     public var body: some View {
         content
             .background(Color.feedBackground)
             .navigationTitle(model.filterSource?.title ?? String(localized: "Feed"))
-            .overlay(alignment: .top) { newPostsPill }
-            .overlay(alignment: .bottom) { banner }
-            .animation(.snappyBounce, value: model.unseenAbove.count)
-            .animation(.gentle, value: model.banner)
+            // Animations are scoped to the overlays. An implicit animation on the whole feed would
+            // also animate posts being inserted above the reader, fighting the scroll view's
+            // position correction (and UIKit logs "Decomposition of 'bounds'…").
+            .overlay(alignment: .top) {
+                newPostsPill.animation(.snappyBounce, value: model.unseenAbove.count)
+            }
+            .overlay(alignment: .bottom) {
+                banner.animation(.gentle, value: model.banner)
+            }
             .mediaViewer($viewer, zoomNamespace: mediaNamespace)
     }
 
@@ -85,7 +95,8 @@ public struct FeedView: View {
                                            description: Text("New posts from your sources will show up here."))
                         .padding(.top, 60)
                 } else {
-                    if model.isLoadingNewer { ProgressView().padding(.vertical, 8) }
+                    // No spinner above the posts while newer ones load: anything inserted above
+                    // the reader would move them. Newer posts arrive out of sight by design.
                     ForEach(model.posts) { post in
                         card(for: post)
                             .id(post.id)

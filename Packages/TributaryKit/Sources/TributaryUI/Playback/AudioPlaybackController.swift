@@ -14,7 +14,7 @@ public final class AudioPlaybackController {
         case paused
     }
 
-    public private(set) var currentID: Int?
+    public private(set) var currentID: String?
     public private(set) var state: State = .idle
     public private(set) var progress: Double = 0
     public private(set) var elapsed: TimeInterval = 0
@@ -26,30 +26,30 @@ public final class AudioPlaybackController {
     public init() {}
 
     public func state(for file: FileRef) -> State {
-        currentID == file.id ? state : .idle
+        currentID == file.cacheKey ? state : .idle
     }
 
     public func progress(for file: FileRef) -> Double {
-        currentID == file.id ? progress : 0
+        currentID == file.cacheKey ? progress : 0
     }
 
     /// Plays, pauses or resumes the given file.
     public func toggle(_ file: FileRef, isVoice: Bool, loader: MediaLoader) {
-        if currentID == file.id, let player {
+        if currentID == file.cacheKey, let player {
             if player.isPlaying { player.pause(); state = .paused } else { player.play(); state = .playing }
             return
         }
         stop()
-        currentID = file.id
+        currentID = file.cacheKey
         state = .loading
         Task {
-            guard let url = await loader.url(for: file, priority: .playback), currentID == file.id else {
-                if currentID == file.id { stop() }
+            guard let url = await loader.url(for: file, priority: .playback), currentID == file.cacheKey else {
+                if currentID == file.cacheKey { stop() }
                 return
             }
             do {
-                let playable = isVoice ? try await OggOpusDecoder.decodedFile(for: url, cacheKey: "\(file.id)") : url
-                guard currentID == file.id else { return }
+                let playable = isVoice ? try await OggOpusDecoder.decodedFile(for: url, cacheKey: file.cacheKey) : url
+                guard currentID == file.cacheKey else { return }
                 try start(playable)
             } catch {
                 stop()

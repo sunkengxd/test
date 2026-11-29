@@ -89,3 +89,19 @@ private func post(chat: Int64, message: Int64, date: TimeInterval, album: Int64?
         #expect(LocalFiles.relativePath("/elsewhere/x.jpg") == "/elsewhere/x.jpg")
     }
 }
+
+@Suite struct FileRefSessionTests {
+    @Test func refsStoredBeforeSessionsExistedDecodeAsStale() throws {
+        let legacy = #"{"id":12,"size":34,"remoteID":"AgAD"}"#
+        let ref = try JSONDecoder().decode(FileRef.self, from: Data(legacy.utf8))
+        #expect(ref.session == 0)
+        #expect(ref.session != LocalFiles.session)
+        #expect(ref.cacheKey == "AgAD")
+    }
+
+    @Test func refsRoundTripWithTheirSession() throws {
+        let ref = FileRef(id: 1, size: 2, localPath: "a/b", remoteID: nil, session: LocalFiles.session)
+        let decoded = try JSONDecoder().decode(FileRef.self, from: JSONEncoder().encode(ref))
+        #expect(decoded == ref)
+    }
+}

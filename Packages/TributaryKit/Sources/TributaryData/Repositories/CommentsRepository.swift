@@ -35,20 +35,24 @@ final class TDLibCommentsRepository: CommentsRepository {
 
     func thread(for post: Post) async throws -> CommentThread {
         let api = client.api!
-        // A channel's discussion group is usually a chat the user never opened, so TDLib doesn't
-        // know it yet and rejects its messages ("Receive messages in an unknown chat"). Loading
-        // the channel's full info teaches TDLib about the linked group; then load the chat itself.
-        if let channel = try? await api.getChat(chatId: post.id.chatID),
-           case .chatTypeSupergroup(let supergroup) = channel.type, supergroup.isChannel,
+        await client.waitUntilAuthorized()
+        let channel = try await td { try await api.getChat(chatId: post.id.chatID) }
+
+        // A channel's discussion group is usually a chat the user never opened. TDLib then has no
+        // chat object for it and rejects its messages ("Receive messages in an unknown chat").
+        // `getChat` only returns chats TDLib already has; `createSupergroupChat` makes it create
+        // one for the linked supergroup (which loading the channel's full info tells it about).
+        if case .chatTypeSupergroup(let supergroup) = channel.type,
+           supergroup.isChannel,
            let fullInfo = try? await api.getSupergroupFullInfo(supergroupId: supergroup.supergroupId),
            fullInfo.linkedChatId != 0 {
-            _ = try? await api.getChat(chatId: fullInfo.linkedChatId)
+            try await ensureChatExists(fullInfo.linkedChatId)
         }
 
         let info = try await td {
             try await api.getMessageThread(chatId: post.id.chatID, messageId: post.anchorMessageID)
         }
-        _ = try await td { try await api.getChat(chatId: info.chatId) }
+        try await ensureChatExists(info.chatId)
 
         return CommentThread(
             chatID: info.chatId,
@@ -57,6 +61,20 @@ final class TDLibCommentsRepository: CommentsRepository {
             postMessageID: post.anchorMessageID,
             totalCount: info.replyInfo?.replyCount ?? post.interactions.replies?.count ?? 0
         )
+    }
+
+    /// Supergroup chat ids are `-1_000_000_000_000 - supergroupID`.
+    private func ensureChatExists(_ chatID: Int64) async throws {
+        let api = client.api!
+        if (try? await api.getChat(chatId: chatID)) != nil { return }
+        let supergroupID = -chatID - 1_000_000_000_000
+        guard supergroupID > 0 else { return }
+        do {
+            _ = try await api.createSupergroupChat(force: false, supergroupId: supergroupID)
+        } catch {
+            // Without a network round trip; TDLib fills in the rest as the thread loads.
+            _ = try await td { try await api.createSupergroupChat(force: true, supergroupId: supergroupID) }
+        }
     }
 
     func comments(in thread: CommentThread, olderThan: Int64?) async throws -> [Comment] {

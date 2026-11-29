@@ -9,7 +9,8 @@ extension FileRef {
             id: file.id,
             size: file.size != 0 ? file.size : file.expectedSize,
             localPath: path.map(LocalFiles.relativePath),
-            remoteID: file.remote.id.isEmpty ? nil : file.remote.id
+            remoteID: file.remote.id.isEmpty ? nil : file.remote.id,
+            session: LocalFiles.session
         )
     }
 }
@@ -18,6 +19,8 @@ extension FileRef {
 /// container path changes on every update, so absolute paths in the feed database would go stale.
 enum LocalFiles {
     nonisolated(unsafe) static var root = ""
+    /// Identifies this process's TDLib session; file refs from earlier sessions carry another value.
+    static let session = Int.random(in: 1...Int.max)
 
     static func relativePath(_ absolute: String) -> String {
         guard !root.isEmpty, absolute.hasPrefix(root) else { return absolute }

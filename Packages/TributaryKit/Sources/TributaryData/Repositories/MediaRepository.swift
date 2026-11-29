@@ -65,16 +65,10 @@ final class TDLibMediaRepository: MediaRepository {
         }
     }
 
-    /// Starts (or joins) TDLib's download. A file id that no longer resolves is recovered through
-    /// the persistent remote id.
+    /// Starts (or joins) TDLib's download.
     static func startDownload(_ file: FileRef, priority: DownloadPriority, client: TelegramClient) async throws -> TDLibKit.File {
-        do {
-            return try await client.api.downloadFile(fileId: file.id, limit: 0, offset: 0, priority: priority.rawValue, synchronous: false)
-        } catch {
-            guard let remoteID = file.remoteID else { throw error }
-            let recovered = try await client.api.getRemoteFile(fileType: nil, remoteFileId: remoteID)
-            return try await client.api.downloadFile(fileId: recovered.id, limit: 0, offset: 0, priority: priority.rawValue, synchronous: false)
-        }
+        let id = try await FileIDResolver.shared.id(for: file, client: client)
+        return try await client.api.downloadFile(fileId: id, limit: 0, offset: 0, priority: priority.rawValue, synchronous: false)
     }
 
     func download(_ file: FileRef, priority: DownloadPriority) -> AsyncStream<DownloadProgress> {
@@ -126,7 +120,8 @@ extension TDLibMediaRepository {
             return try Self.readBytes(path: url.path(percentEncoded: false), offset: offset, length: length)
         }
         await client.waitUntilAuthorized()
-        let path = try await streamer.waitForRange(fileID: file.id, offset: offset, length: length)
+        let id = try await FileIDResolver.shared.id(for: file, client: client)
+        let path = try await streamer.waitForRange(fileID: id, offset: offset, length: length)
         return try Self.readBytes(path: path, offset: offset, length: length)
     }
 
@@ -181,5 +176,25 @@ actor FileStreamer {
         let start = file.local.downloadOffset
         let frontier = start + file.local.downloadedPrefixSize
         return offset < start || offset > frontier + lookahead
+    }
+}
+
+/// Turns a `FileRef` into a file id that's valid in *this* TDLib session. TDLib's local file ids are
+/// per session: after a restart the same number can name a different file (that's how a stored
+/// avatar turned into some channel's picture). Refs from earlier sessions — everything read back
+/// from the feed database — are resolved through Telegram's persistent remote id instead.
+actor FileIDResolver {
+    static let shared = FileIDResolver()
+    private var resolved: [String: Int] = [:]
+
+    func id(for file: FileRef, client: TelegramClient) async throws -> Int {
+        if file.session == LocalFiles.session { return file.id }
+        guard let remoteID = file.remoteID else {
+            throw DisplayableError("This file is no longer available.")
+        }
+        if let known = resolved[remoteID] { return known }
+        let fresh = try await td { try await client.api.getRemoteFile(fileType: nil, remoteFileId: remoteID) }
+        resolved[remoteID] = fresh.id
+        return fresh.id
     }
 }

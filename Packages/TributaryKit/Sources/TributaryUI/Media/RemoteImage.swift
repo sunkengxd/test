@@ -56,7 +56,7 @@ public struct RemoteImage: View {
                 }
             }
             .clipped()
-            .task(id: file?.id) {
+            .task(id: file?.cacheKey) {
                 guard let file, cachedImage == nil else { return }
                 // On disk already: decode and swap in without animation.
                 if let url = loader.cachedURL(file) {

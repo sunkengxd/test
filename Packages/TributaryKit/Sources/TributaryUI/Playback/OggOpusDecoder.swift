@@ -12,7 +12,10 @@ enum OggOpusDecoder {
 
     /// Decodes `source` (once; results are cached next to the TDLib file in the temp directory).
     static func decodedFile(for source: URL, cacheKey: String) async throws -> URL {
-        let destination = FileManager.default.temporaryDirectory.appending(path: "voice-\(cacheKey).caf")
+        // The key is persistent (a remote file id), so the decoded copy stays valid across launches.
+        // FNV-1a: stable across launches (unlike `hashValue`), safe as a file name.
+        let hash = cacheKey.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
+        let destination = FileManager.default.temporaryDirectory.appending(path: "voice-\(String(hash, radix: 16)).caf")
         if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) { return destination }
         try await Task.detached(priority: .userInitiated) {
             try decode(source: source, destination: destination)
