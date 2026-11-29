@@ -1,7 +1,11 @@
 import SwiftUI
 import TributaryModel
 
-/// Shows Telegram's blurred inline preview immediately, then cross-fades to the downloaded image.
+/// Shows Telegram's blurred inline preview immediately, then the real image.
+///
+/// Images already on disk are decoded right away and appear without a fade, so a relaunch shows
+/// the feed as it was instead of a wave of placeholders resolving. Only images that actually had
+/// to be downloaded cross-fade in.
 public struct RemoteImage: View {
     private let file: FileRef?
     private let preview: Data?
@@ -23,30 +27,42 @@ public struct RemoteImage: View {
         self.contentMode = contentMode
     }
 
+    /// An already-decoded image for this file, if the memory cache has one.
+    private var cachedImage: DecodedImage? {
+        guard let file, let url = loader.cachedURL(file) else { return nil }
+        return ImagePipeline.cached(url: url, maxPixelSize: maxPixelSize)
+    }
+
     public var body: some View {
+        let shown = image ?? cachedImage
         Color.clear
             .overlay {
                 ZStack {
-                    if let preview, image == nil, let decoded = ImagePipeline.decodePreview(preview) {
-                        decoded.image
-                            .resizable()
-                            .aspectRatio(contentMode: contentMode)
-                            .blur(radius: 14, opaque: true)
-                            .transition(.opacity)
-                    } else if image == nil {
-                        Rectangle().fill(.quaternary).shimmering()
+                    if shown == nil {
+                        if let preview, let decoded = ImagePipeline.decodePreview(preview) {
+                            decoded.image
+                                .resizable()
+                                .aspectRatio(contentMode: contentMode)
+                                .blur(radius: 14, opaque: true)
+                        } else {
+                            Rectangle().fill(.quaternary).shimmering()
+                        }
                     }
-                    if let image {
-                        image.image
+                    if let shown {
+                        shown.image
                             .resizable()
                             .aspectRatio(contentMode: contentMode)
-                            .transition(.opacity.animation(.easeOut(duration: 0.25)))
                     }
                 }
             }
             .clipped()
             .task(id: file?.id) {
-                guard let file else { return }
+                guard let file, cachedImage == nil else { return }
+                // On disk already: decode and swap in without animation.
+                if let url = loader.cachedURL(file) {
+                    image = await ImagePipeline.decode(url: url, maxPixelSize: maxPixelSize)
+                    return
+                }
                 guard let url = await loader.url(for: file, priority: priority) else { return }
                 let decoded = await ImagePipeline.decode(url: url, maxPixelSize: maxPixelSize)
                 withAnimation(.easeOut(duration: 0.25)) { image = decoded }

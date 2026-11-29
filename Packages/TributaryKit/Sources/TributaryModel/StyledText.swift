@@ -2,9 +2,9 @@ import Foundation
 
 /// Plain text with Telegram formatting spans. Offsets/lengths are in UTF-16 code units,
 /// matching TDLib's `textEntity`.
-public struct StyledText: Hashable, Sendable {
-    public struct Span: Hashable, Sendable {
-        public enum Style: Hashable, Sendable {
+public struct StyledText: Hashable, Sendable, Codable {
+    public struct Span: Hashable, Sendable, Codable {
+        public enum Style: Hashable, Sendable, Codable {
             case bold, italic, underline, strikethrough, spoiler
             case code
             case pre(language: String?)

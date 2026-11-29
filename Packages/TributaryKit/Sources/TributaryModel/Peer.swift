@@ -1,7 +1,7 @@
 import Foundation
 
 /// Visual identity shared by sources, users and comment authors.
-public struct Avatar: Hashable, Sendable {
+public struct Avatar: Hashable, Sendable, Codable {
     /// Seed for the fallback gradient + name tint (Telegram accent color id, 0...6 for built-ins).
     public var colorSeed: Int
     public var initials: String
@@ -24,8 +24,8 @@ public struct Avatar: Hashable, Sendable {
 }
 
 /// Someone who authored a comment or reacted: a user, or a chat posting on its own behalf.
-public struct Peer: Identifiable, Hashable, Sendable {
-    public enum ID: Hashable, Sendable {
+public struct Peer: Identifiable, Hashable, Sendable, Codable {
+    public enum ID: Hashable, Sendable, Codable {
         case user(Int64)
         case chat(Int64)
     }

@@ -39,6 +39,18 @@ public final class TelegramClient: @unchecked Sendable {
         authorizationBroadcast.stream(bufferingPolicy: .bufferingNewest(1))
     }
 
+    /// Returns once TDLib is signed in and accepts regular requests. The UI shows cached content
+    /// before that point, so anything that talks to Telegram waits here first.
+    public func waitUntilAuthorized() async {
+        if case .authorizationStateReady = authorizationBroadcast.currentValue?.value { return }
+        for await state in authorizationStates() {
+            if case .authorizationStateReady = state.value { return }
+        }
+    }
+
+    /// TDLib's files directory; `FileRef.localPath` is relative to it.
+    public var filesDirectory: URL { configuration.filesDirectory }
+
     /// Latest list of the user's chat folders.
     public var chatFolders: [ChatFolderInfo] {
         foldersBroadcast.currentValue?.value ?? []

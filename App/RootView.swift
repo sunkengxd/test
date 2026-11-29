@@ -15,6 +15,8 @@ struct RootView: View {
                 } description: {
                     Text("Create an app at my.telegram.org, then copy Config/Secrets.example.xcconfig to Config/Secrets.xcconfig and fill in TELEGRAM_API_ID and TELEGRAM_API_HASH.")
                 }
+            case .launching:
+                Color.feedBackground.ignoresSafeArea()
             case .signedOut:
                 if let container = appModel.container {
                     AuthView(model: AuthViewModel(repository: container.auth))

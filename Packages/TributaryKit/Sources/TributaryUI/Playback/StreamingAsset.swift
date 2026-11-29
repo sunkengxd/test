@@ -10,8 +10,8 @@ enum StreamingAsset {
 
     /// Keep the returned loader alive for as long as the asset is in use.
     static func make(file: FileRef, mimeType: String, loader: MediaLoader) -> (AVURLAsset, TDLibResourceLoader?) {
-        if let path = file.localPath, FileManager.default.fileExists(atPath: path) {
-            return (AVURLAsset(url: URL(filePath: path)), nil)
+        if let url = loader.cachedURL(file) {
+            return (AVURLAsset(url: url), nil)
         }
         let url = URL(string: "\(scheme)://file/\(file.id).mp4")!
         let asset = AVURLAsset(url: url)

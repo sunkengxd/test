@@ -11,6 +11,9 @@ You can read posts, react, and read or write comments without opening each chann
   reading while it stays pinned on screen, and a "N new posts" pill offers to take you up. Your position is
   saved as you scroll and restored after relaunching or being suspended. Posts in the gap between your saved
   position and now are filled in above you, oldest-to-newest across all sources.
+- **Calm launch.** The feed is stored on disk. A relaunch shows last session's feed instantly, already at the post
+  you were reading, with its images decoded, while TDLib starts in the background. If you were signed in, the
+  sign-in screen never flashes.
 - **Live updates.** Edits, deletions, view counts, reactions and poll results update in place.
 - **Inline video.** Videos stream straight from Telegram (byte ranges are fetched on demand through an
   `AVAssetResourceLoader`), preview muted while on screen, and play with sound in place when tapped. Full screen
@@ -65,7 +68,7 @@ Packages/TributaryKit/
   TributaryModel              Domain types (Source, Post, Comment, Reaction, StyledText…), no dependencies
   TributaryTelegram           Owns the TDLib client and fans its update stream out
   TributaryData               Repositories (protocols + TDLib implementations), DTO → domain mappers,
-                              TimelineMerger, peer cache, selection persistence
+                              TimelineMerger, SQLite feed store, peer cache, selection persistence
   TributaryDesignSystem       Palette (Telegram peer colors), metrics, motion, formatting, button styles
   TributaryAnimation          Animated stickers/emoji: rlottie + libvpx decoders, WebM demuxer, shared frame
                               cache, one display-link clock, layer-backed views
@@ -94,6 +97,20 @@ The app drops to platform views where SwiftUI falls short:
   keep a short look-ahead window that's decoded in the background.
 - **Clock.** One `CADisplayLink` drives all visible animations by swapping layer contents. Nothing runs when no
   animation is on screen, and power saving shows the first frame.
+
+### Feed data flow
+
+The feed is unidirectional, with SQLite (`FeedDatabase`, wrapped by `FeedStore`) as the source of truth.
+
+- **Writers:** `FeedRepository` is the only writer. It records Telegram pages, live updates, and your own actions
+  (reactions are applied optimistically and rolled back if Telegram refuses).
+- **Readers:** `FeedViewModel` only observes committed snapshots and sends intents.
+- **Launch:** the stored window is cut to start at the saved reading position, so the feed opens there without
+  scrolling. Posts published while the app was closed are fetched and inserted above, out of sight, and counted on
+  the "new posts" pill.
+- **Files:** media stays in TDLib's on-disk file cache (Application Support, never purged by the OS). Posts store
+  file paths relative to that directory, plus Telegram's remote file ids, so cached files survive app updates.
+  Images below the screen are downloaded and decoded ahead of time.
 
 ## Behavior notes
 

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ReactionKind: Hashable, Sendable {
+public enum ReactionKind: Hashable, Sendable, Codable {
     case emoji(String)
     /// Custom emoji reactions; we render the fallback glyph.
     case custom(id: Int64, fallback: String)
@@ -15,7 +15,7 @@ public enum ReactionKind: Hashable, Sendable {
     }
 }
 
-public struct Reaction: Hashable, Sendable, Identifiable {
+public struct Reaction: Hashable, Sendable, Identifiable, Codable {
     public var kind: ReactionKind
     public var count: Int
     public var isChosen: Bool

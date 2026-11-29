@@ -1,8 +1,8 @@
 import Foundation
 
 /// A Telegram chat the user can add to their aggregated feed.
-public struct Source: Identifiable, Hashable, Sendable {
-    public enum Kind: Hashable, Sendable {
+public struct Source: Identifiable, Hashable, Sendable, Codable {
+    public enum Kind: Hashable, Sendable, Codable {
         case channel
         case group
     }

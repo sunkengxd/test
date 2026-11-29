@@ -1,8 +1,8 @@
 import Foundation
 
 /// A post in the aggregated feed. One post may span several Telegram messages (an album).
-public struct Post: Identifiable, Hashable, Sendable {
-    public struct ID: Hashable, Sendable {
+public struct Post: Identifiable, Hashable, Sendable, Codable {
+    public struct ID: Hashable, Sendable, Codable {
         public let chatID: Int64
         /// The album id, or the message id for single messages. Albums keep a stable identity
         /// while their messages arrive one by one.
@@ -16,7 +16,7 @@ public struct Post: Identifiable, Hashable, Sendable {
         }
     }
 
-    public struct Interactions: Hashable, Sendable {
+    public struct Interactions: Hashable, Sendable, Codable {
         public var reactions: [Reaction]
         public var viewCount: Int
         public var forwardCount: Int
@@ -33,7 +33,7 @@ public struct Post: Identifiable, Hashable, Sendable {
         public static let none = Interactions()
     }
 
-    public struct Replies: Hashable, Sendable {
+    public struct Replies: Hashable, Sendable, Codable {
         public var count: Int
         public var recentRepliers: [Peer]
         public var hasUnread: Bool

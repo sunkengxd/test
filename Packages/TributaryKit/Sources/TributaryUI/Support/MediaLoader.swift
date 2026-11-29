@@ -12,15 +12,23 @@ public struct MediaLoader: Sendable {
     public var readRange: @Sendable (FileRef, _ offset: Int64, _ length: Int64) async -> Data?
     /// Resolves custom emoji ids to stickers.
     public var customEmoji: @Sendable ([Int64]) async -> [Int64: StickerMedia]
+    /// The file's URL if it's already on disk (synchronous; works before TDLib has started).
+    public var cachedURL: @Sendable (FileRef) -> URL?
+    /// Starts low-priority downloads for files the reader is about to reach.
+    public var prefetch: @Sendable ([FileRef]) -> Void
 
     public init(
         download: @escaping @Sendable (FileRef, Priority) -> AsyncStream<DownloadProgress>,
         readRange: @escaping @Sendable (FileRef, Int64, Int64) async -> Data? = { _, _, _ in nil },
-        customEmoji: @escaping @Sendable ([Int64]) async -> [Int64: StickerMedia] = { _ in [:] }
+        customEmoji: @escaping @Sendable ([Int64]) async -> [Int64: StickerMedia] = { _ in [:] },
+        cachedURL: @escaping @Sendable (FileRef) -> URL? = { _ in nil },
+        prefetch: @escaping @Sendable ([FileRef]) -> Void = { _ in }
     ) {
         self.download = download
         self.readRange = readRange
         self.customEmoji = customEmoji
+        self.cachedURL = cachedURL
+        self.prefetch = prefetch
     }
 
     public func url(for file: FileRef, priority: Priority) async -> URL? {

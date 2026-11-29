@@ -4,11 +4,31 @@ import TributaryModel
 
 extension FileRef {
     init(_ file: TDLibKit.File) {
+        let path = file.local.isDownloadingCompleted && !file.local.path.isEmpty ? file.local.path : nil
         self.init(
             id: file.id,
             size: file.size != 0 ? file.size : file.expectedSize,
-            localPath: file.local.isDownloadingCompleted && !file.local.path.isEmpty ? file.local.path : nil
+            localPath: path.map(LocalFiles.relativePath),
+            remoteID: file.remote.id.isEmpty ? nil : file.remote.id
         )
+    }
+}
+
+/// Resolves `FileRef.localPath`, which is stored relative to TDLib's files directory: the app's
+/// container path changes on every update, so absolute paths in the feed database would go stale.
+enum LocalFiles {
+    nonisolated(unsafe) static var root = ""
+
+    static func relativePath(_ absolute: String) -> String {
+        guard !root.isEmpty, absolute.hasPrefix(root) else { return absolute }
+        return String(absolute.dropFirst(root.count)).trimmingPrefix("/").description
+    }
+
+    /// The file's URL if it's on disk right now.
+    static func url(for file: FileRef) -> URL? {
+        guard let path = file.localPath else { return nil }
+        let absolute = path.hasPrefix("/") ? path : root + "/" + path
+        return FileManager.default.fileExists(atPath: absolute) ? URL(filePath: absolute) : nil
     }
 }
 

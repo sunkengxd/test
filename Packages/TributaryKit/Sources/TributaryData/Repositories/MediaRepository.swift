@@ -4,6 +4,8 @@ import TributaryModel
 import TributaryTelegram
 
 public enum DownloadPriority: Int, Sendable {
+    /// Ahead of the reader, in the background.
+    case prefetch = 1
     case avatar = 4
     case preview = 12
     case full = 24
@@ -16,6 +18,11 @@ public protocol MediaRepository: Sendable {
     /// Downloads (only) the given byte range if needed and returns it. Used to stream video.
     func read(_ file: FileRef, offset: Int64, length: Int64) async throws -> Data
     func customEmoji(_ ids: [Int64]) async -> [Int64: StickerMedia]
+    /// The file's URL if it's already on disk. Synchronous and TDLib-free, so the first frame after
+    /// launch can show cached images before TDLib has even started.
+    func cachedURL(for file: FileRef) -> URL?
+    /// Starts low-priority downloads for files the reader is about to reach.
+    func prefetch(_ files: [FileRef])
 }
 
 public extension MediaRepository {
@@ -42,10 +49,38 @@ final class TDLibMediaRepository: MediaRepository {
         await customEmojiRepository.stickers(for: ids)
     }
 
+    func cachedURL(for file: FileRef) -> URL? {
+        LocalFiles.url(for: file)
+    }
+
+    func prefetch(_ files: [FileRef]) {
+        let missing = files.filter { LocalFiles.url(for: $0) == nil }
+        guard !missing.isEmpty else { return }
+        let client = self.client
+        Task(priority: .utility) {
+            await client.waitUntilAuthorized()
+            for file in missing {
+                _ = try? await Self.startDownload(file, priority: .prefetch, client: client)
+            }
+        }
+    }
+
+    /// Starts (or joins) TDLib's download. A file id that no longer resolves is recovered through
+    /// the persistent remote id.
+    static func startDownload(_ file: FileRef, priority: DownloadPriority, client: TelegramClient) async throws -> TDLibKit.File {
+        do {
+            return try await client.api.downloadFile(fileId: file.id, limit: 0, offset: 0, priority: priority.rawValue, synchronous: false)
+        } catch {
+            guard let remoteID = file.remoteID else { throw error }
+            let recovered = try await client.api.getRemoteFile(fileType: nil, remoteFileId: remoteID)
+            return try await client.api.downloadFile(fileId: recovered.id, limit: 0, offset: 0, priority: priority.rawValue, synchronous: false)
+        }
+    }
+
     func download(_ file: FileRef, priority: DownloadPriority) -> AsyncStream<DownloadProgress> {
         AsyncStream { continuation in
-            if let path = file.localPath, FileManager.default.fileExists(atPath: path) {
-                continuation.yield(.completed(URL(filePath: path)))
+            if let url = LocalFiles.url(for: file) {
+                continuation.yield(.completed(url))
                 continuation.finish()
                 return
             }
@@ -66,16 +101,15 @@ final class TDLibMediaRepository: MediaRepository {
                     return false
                 }
 
-                guard let started = try? await client.api.downloadFile(
-                    fileId: file.id, limit: 0, offset: 0, priority: priority.rawValue, synchronous: false
-                ) else {
+                await client.waitUntilAuthorized()
+                guard let started = try? await Self.startDownload(file, priority: priority, client: client) else {
                     continuation.finish()
                     return
                 }
                 if report(started) { continuation.finish(); return }
 
                 for await update in updates {
-                    guard case .updateFile(let change) = update.value, change.file.id == file.id else { continue }
+                    guard case .updateFile(let change) = update.value, change.file.id == started.id else { continue }
                     if report(change.file) { break }
                     if !change.file.local.isDownloadingActive, !change.file.local.canBeDownloaded { break }
                 }
@@ -88,9 +122,10 @@ final class TDLibMediaRepository: MediaRepository {
 
 extension TDLibMediaRepository {
     func read(_ file: FileRef, offset: Int64, length: Int64) async throws -> Data {
-        if let path = file.localPath, FileManager.default.fileExists(atPath: path) {
-            return try Self.readBytes(path: path, offset: offset, length: length)
+        if let url = LocalFiles.url(for: file) {
+            return try Self.readBytes(path: url.path(percentEncoded: false), offset: offset, length: length)
         }
+        await client.waitUntilAuthorized()
         let path = try await streamer.waitForRange(fileID: file.id, offset: offset, length: length)
         return try Self.readBytes(path: path, offset: offset, length: length)
     }

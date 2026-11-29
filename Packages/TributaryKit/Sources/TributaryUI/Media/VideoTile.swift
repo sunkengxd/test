@@ -2,8 +2,9 @@ import SwiftUI
 import TributaryDesignSystem
 import TributaryModel
 
-/// A video inside a post: previews muted while visible (if autoplay is allowed) and plays in place
-/// with sound when tapped. The platform controls provide full screen and Picture in Picture.
+/// A video inside a post. The feed's active video previews in place (muted or not, following the
+/// shared mute switch); tapping plays it with controls. The still stays up until the player has
+/// a frame on screen, so starting playback never flashes black.
 struct VideoTile: View {
     let item: VisualMedia
     let file: FileRef
@@ -14,23 +15,35 @@ struct VideoTile: View {
     @Environment(\.mediaLoader) private var loader
     @Environment(\.playbackPolicy) private var policy
     @State private var controller = InlineVideoController()
-    @State private var isVisible = false
+
+    private var focusID: ObjectIdentifier { ObjectIdentifier(controller) }
 
     var body: some View {
         ZStack {
             RemoteImage(file: item.still, preview: item.preview, priority: .preview)
 
             if let player = controller.player, !hidesContent {
-                PlayerSurface(player: player, showsControls: controller.mode == .playing, fills: true)
-                    .opacity(controller.isReady || controller.mode == .playing ? 1 : 0)
-                    .animation(.easeOut(duration: 0.25), value: controller.isReady)
-                    .allowsHitTesting(controller.mode == .playing)
+                PlayerSurface(
+                    player: player,
+                    showsControls: controller.mode == .playing,
+                    fills: true,
+                    onReadyForDisplay: { ready in
+                        withAnimation(.easeOut(duration: 0.2)) { controller.isReadyForDisplay = ready }
+                    },
+                    onExternalPresentation: { controller.setPresentedExternally($0) }
+                )
+                .opacity(controller.isReadyForDisplay ? 1 : 0)
+                .allowsHitTesting(controller.mode == .playing)
+            }
+
+            if controller.mode == .playing && !controller.isReadyForDisplay {
+                ProgressView().tint(.white)
             }
 
             if controller.mode != .playing && !hidesContent {
                 Color.clear
                     .contentShape(.rect)
-                    .onTapGesture { controller.playWithSound(file: file, mimeType: mimeType, loader: loader) }
+                    .onTapGesture(perform: play)
                     .overlay {
                         if controller.mode == .idle {
                             Image(systemName: "play.fill")
@@ -41,40 +54,76 @@ struct VideoTile: View {
                                 .transition(.scale.combined(with: .opacity))
                         }
                     }
-                    .overlay(alignment: .bottomLeading) { badge }
+                    .overlay(alignment: .bottomLeading) { durationBadge }
+                    .overlay(alignment: .bottomTrailing) {
+                        if controller.mode == .preview { muteButton.transition(.scale.combined(with: .opacity)) }
+                    }
             }
         }
         .animation(.snappyBounce, value: controller.mode)
         .onScrollVisibilityChange(threshold: 0.6) { visible in
-            isVisible = visible
-            updatePreview()
+            if visible {
+                InlineVideoFocus.shared.becameVisible(focusID, activate: activate, deactivate: controller.leftScreen)
+            } else {
+                InlineVideoFocus.shared.becameHidden(focusID)
+            }
         }
-        .onChange(of: policy.canAutoplayVideos) { updatePreview() }
-        .onDisappear { controller.stop() }
+        .onChange(of: policy.canAutoplayVideos) { _, allowed in
+            if allowed, InlineVideoFocus.shared.isActive(focusID) { activate() }
+            else if !allowed, controller.mode == .preview { controller.stop() }
+        }
+        .onChange(of: policy.videosMuted) { _, muted in
+            if controller.mode == .preview { controller.setMuted(muted) }
+        }
+        .onAppear {
+            // Mute changes made in the system controls become the shared preference.
+            controller.onMuteChanged = { muted in policy?.videosMuted = muted }
+        }
+        .onDisappear {
+            InlineVideoFocus.shared.becameHidden(focusID)
+            controller.stop() // no-op while full screen / Picture in Picture
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Video, \(DurationFormat.clock(duration))")
-        .accessibilityAction(named: "Play") { controller.playWithSound(file: file, mimeType: mimeType, loader: loader) }
+        .accessibilityAction(named: "Play", play)
     }
 
-    private func updatePreview() {
-        if isVisible, !hidesContent, policy.canAutoplayVideos {
-            controller.startPreview(file: file, mimeType: mimeType, loader: loader)
-        } else if !isVisible {
-            controller.leftScreen()
-        } else if controller.mode == .preview {
-            controller.stop()
-        }
+    private func activate() {
+        guard !hidesContent, policy.canAutoplayVideos else { return }
+        controller.startPreview(file: file, mimeType: mimeType, loader: loader, muted: policy.videosMuted)
     }
 
-    private var badge: some View {
-        HStack(spacing: 4) {
-            if controller.mode == .preview { Image(systemName: "speaker.slash.fill") }
-            Text(DurationFormat.clock(duration)).monospacedDigit()
+    private func play() {
+        InlineVideoFocus.shared.take(focusID)
+        controller.play(file: file, mimeType: mimeType, loader: loader)
+        // Watching with sound is the reader's choice for the next videos too.
+        policy?.videosMuted = false
+    }
+
+    private var durationBadge: some View {
+        Text(DurationFormat.clock(duration))
+            .monospacedDigit()
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(.black.opacity(0.45), in: .capsule)
+            .padding(8)
+    }
+
+    private var muteButton: some View {
+        Button {
+            policy?.videosMuted.toggle()
+        } label: {
+            Image(systemName: policy.videosMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 32, height: 32)
+                .glassEffect(.regular.tint(.black.opacity(0.25)).interactive(), in: .circle)
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 7).padding(.vertical, 3)
-        .background(.black.opacity(0.45), in: .capsule)
+        .buttonStyle(.plain)
         .padding(8)
+        .sensoryFeedback(.selection, trigger: policy.videosMuted)
+        .accessibilityLabel(policy.videosMuted ? "Unmute" : "Mute")
     }
 }

@@ -38,7 +38,7 @@ struct MainView: View {
         Group {
             if isCompact { stack } else { split }
         }
-        .task { await feed.observeSelection() }
+        .task { await feed.run() }
         .sheet(isPresented: $isPickingSources) {
             SourcesPickerView(model: SourcesViewModel(repository: container.sources))
         }
@@ -92,11 +92,14 @@ struct MainView: View {
             Button("Sources", systemImage: "line.3.horizontal.decrease.circle") { isPickingSources = true }
                 .help("Choose which channels and groups appear in the feed")
         }
+        #if os(macOS)
+        // On iPhone and iPad, pull to refresh is the standard; the Mac has no such gesture.
         ToolbarItem(placement: .primaryAction) {
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await feed.refresh() } }
                 .keyboardShortcut("r")
                 .help("Refresh")
         }
+        #endif
         #if os(iOS)
         ToolbarItem(placement: .topBarLeading) {
             AccountMenu(appModel: appModel)

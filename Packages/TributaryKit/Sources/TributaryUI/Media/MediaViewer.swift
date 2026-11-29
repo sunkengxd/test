@@ -160,11 +160,16 @@ private struct VideoPage: View {
             RemoteImage(file: still.still, preview: still.preview, contentMode: .fit)
                 .aspectRatio(CGFloat(still.size.aspectRatio), contentMode: .fit)
             if let player = controller.player {
-                PlayerSurface(player: player, showsControls: true, fills: false)
-                    .opacity(controller.isReady ? 1 : 0)
-                    .animation(.easeOut(duration: 0.25), value: controller.isReady)
+                PlayerSurface(
+                    player: player, showsControls: true, fills: false,
+                    onReadyForDisplay: { ready in
+                        withAnimation(.easeOut(duration: 0.2)) { controller.isReadyForDisplay = ready }
+                    },
+                    onExternalPresentation: { controller.setPresentedExternally($0) }
+                )
+                .opacity(controller.isReadyForDisplay ? 1 : 0)
             }
-            if !controller.isReady { ProgressView().controlSize(.large).tint(.white) }
+            if !controller.isReadyForDisplay { ProgressView().controlSize(.large).tint(.white) }
         }
         .onAppear { if isCurrent { play() } }
         .onChange(of: isCurrent) { _, current in current ? play() : controller.pause() }
@@ -172,7 +177,7 @@ private struct VideoPage: View {
     }
 
     private func play() {
-        controller.playWithSound(file: file, mimeType: "video/mp4", loader: loader)
+        controller.play(file: file, mimeType: "video/mp4", loader: loader)
     }
 }
 

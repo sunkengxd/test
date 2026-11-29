@@ -11,6 +11,10 @@ public protocol SourcesRepository: Sendable {
 
     /// Ids the user picked for the feed. Emits the current value first.
     func selectedSourceIDs() -> AsyncStream<Set<Source.ID>>
+    /// The current selection, synchronously.
+    func currentSelection() -> Set<Source.ID>
+    /// Last known details of the selected sources (for the first frame, before TDLib is up).
+    func cachedSources() -> [Source]
     func setSelectedSourceIDs(_ ids: Set<Source.ID>)
     func sources(withIDs ids: Set<Source.ID>) async -> [Source]
 }
@@ -19,14 +23,26 @@ final class TDLibSourcesRepository: SourcesRepository {
     private let client: TelegramClient
     private let peers: PeerStore
     private let selection: SelectionStore
+    private let database: FeedDatabase
 
-    init(client: TelegramClient, peers: PeerStore, selection: SelectionStore) {
+    init(client: TelegramClient, peers: PeerStore, selection: SelectionStore, database: FeedDatabase) {
         self.client = client
         self.peers = peers
         self.selection = selection
+        self.database = database
+    }
+
+    func currentSelection() -> Set<Source.ID> {
+        selection.current
+    }
+
+    func cachedSources() -> [Source] {
+        let selected = selection.current
+        return (database.value([Source].self, forKey: "selectedSources") ?? []).filter { selected.contains($0.id) }
     }
 
     func availableSources() async throws -> [Source] {
+        await client.waitUntilAuthorized()
         let main = try await td { try await client.api.getChats(chatList: .chatListMain, limit: 1000) }
         let archive = (try? await client.api.getChats(chatList: .chatListArchive, limit: 500))?.chatIds ?? []
 
@@ -56,11 +72,14 @@ final class TDLibSourcesRepository: SourcesRepository {
     }
 
     func sources(withIDs ids: Set<Source.ID>) async -> [Source] {
+        await client.waitUntilAuthorized()
         var result: [Source] = []
         for id in ids {
             if let source = await peers.source(for: id) { result.append(source) }
         }
-        return result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let sorted = result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        database.setValue(sorted, forKey: "selectedSources")
+        return sorted
     }
 }
 
@@ -75,6 +94,8 @@ final class SelectionStore: @unchecked Sendable {
         let stored = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Int64].self, from: $0) } ?? []
         self.broadcast = AsyncBroadcast(replaysLatest: true, initial: Set(stored))
     }
+
+    var current: Set<Int64> { broadcast.currentValue ?? [] }
 
     func stream() -> AsyncStream<Set<Int64>> {
         broadcast.stream(bufferingPolicy: .bufferingNewest(1))

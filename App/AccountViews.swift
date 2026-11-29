@@ -16,7 +16,13 @@ struct AccountMenu: View {
                 confirmingLogOut = true
             }
         } label: {
-            Image(systemName: "person.crop.circle")
+            if let me = appModel.me, me.avatar.photo != nil {
+                AvatarView(me.avatar, size: 28)
+                    .accessibilityLabel("Account")
+            } else {
+                Image(systemName: "person.crop.circle")
+                    .accessibilityLabel("Account")
+            }
         }
         .confirmationDialog("Log out of Telegram on this device?", isPresented: $confirmingLogOut, titleVisibility: .visible) {
             Button("Log Out", role: .destructive) {

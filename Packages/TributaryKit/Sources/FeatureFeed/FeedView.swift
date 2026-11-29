@@ -11,6 +11,7 @@ public struct FeedView: View {
     private let onManageSources: () -> Void
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.mediaLoader) private var mediaLoader
     @Namespace private var mediaNamespace
     @State private var viewer: MediaViewerRequest?
     @State private var scrollPosition = ScrollPosition(idType: Post.ID.self)
@@ -103,6 +104,7 @@ public struct FeedView: View {
         .scrollPosition($scrollPosition, anchor: .top)
         .onScrollTargetVisibilityChange(idType: Post.ID.self, threshold: 0.35) { visible in
             model.visiblePostsChanged(visible)
+            prefetchBelow(visible)
         }
         .onChange(of: model.scrollRequest) { _, request in
             guard let request else { return }
@@ -115,6 +117,13 @@ public struct FeedView: View {
             }
         }
         .refreshable { await model.refresh() }
+    }
+
+    /// Readies the images of the next few posts below the screen.
+    private func prefetchBelow(_ visible: [Post.ID]) {
+        let lowest = visible.compactMap { id in model.posts.firstIndex { $0.id == id } }.max() ?? -1
+        let upcoming = model.posts.dropFirst(lowest + 1).prefix(6)
+        MediaPrefetcher.prefetch(Array(upcoming), loader: mediaLoader)
     }
 
     private func card(for post: Post) -> some View {

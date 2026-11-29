@@ -1,6 +1,6 @@
 import Foundation
 
-public struct PixelSize: Hashable, Sendable {
+public struct PixelSize: Hashable, Sendable, Codable {
     public var width: Int
     public var height: Int
 
@@ -17,8 +17,8 @@ public struct PixelSize: Hashable, Sendable {
 }
 
 /// A visual item that can sit in a post's media mosaic.
-public struct VisualMedia: Identifiable, Hashable, Sendable {
-    public enum Kind: Hashable, Sendable {
+public struct VisualMedia: Identifiable, Hashable, Sendable, Codable {
+    public enum Kind: Hashable, Sendable, Codable {
         case photo
         /// `file` is the full video; `duration` in seconds.
         case video(file: FileRef, duration: Int, supportsStreaming: Bool)
@@ -49,7 +49,7 @@ public struct VisualMedia: Identifiable, Hashable, Sendable {
 }
 
 /// Non-visual attachments rendered as rows/cards.
-public enum Attachment: Hashable, Sendable {
+public enum Attachment: Hashable, Sendable, Codable {
     case document(name: String, size: Int64, mimeType: String, file: FileRef)
     case audio(title: String, performer: String, duration: Int, file: FileRef)
     case voice(duration: Int, waveform: Data, file: FileRef)
@@ -60,8 +60,8 @@ public enum Attachment: Hashable, Sendable {
 }
 
 /// A sticker or custom emoji: a still image plus, when it's animated, the animation file.
-public struct StickerMedia: Hashable, Sendable {
-    public enum Animation: Hashable, Sendable {
+public struct StickerMedia: Hashable, Sendable, Codable {
+    public enum Animation: Hashable, Sendable, Codable {
         /// Telegram's gzipped Lottie (.tgs).
         case lottie(FileRef)
         /// WebM (VP9). AVFoundation can't decode it, so only the still is shown.
@@ -82,8 +82,8 @@ public struct StickerMedia: Hashable, Sendable {
     }
 }
 
-public struct PollSummary: Hashable, Sendable {
-    public struct Option: Hashable, Sendable, Identifiable {
+public struct PollSummary: Hashable, Sendable, Codable {
+    public struct Option: Hashable, Sendable, Identifiable, Codable {
         /// TDLib's 0-based option identifier, used when voting.
         public var index: Int
         public var text: String
@@ -150,7 +150,7 @@ public extension Array where Element == Attachment {
     }
 }
 
-public struct LinkCard: Hashable, Sendable {
+public struct LinkCard: Hashable, Sendable, Codable {
     public var url: URL
     public var siteName: String
     public var title: String

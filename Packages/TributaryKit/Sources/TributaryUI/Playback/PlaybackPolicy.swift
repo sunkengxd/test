@@ -17,6 +17,8 @@ public final class PlaybackPolicy {
     public var batteryThreshold: Double { didSet { store(batteryThreshold, .batteryThreshold) } }
     /// Also pause autoplay while the system's Low Power Mode is on.
     public var followSystemLowPowerMode: Bool { didSet { store(followSystemLowPowerMode, .followLowPowerMode) } }
+    /// Feed videos share one mute switch: unmute once and the next videos play with sound too.
+    public var videosMuted: Bool { didSet { store(videosMuted, .videosMuted) } }
 
     public private(set) var power: PowerState
 
@@ -31,6 +33,7 @@ public final class PlaybackPolicy {
         animateStickers = bool(.animateStickers, true)
         powerSavingEnabled = bool(.powerSaving, false)
         followSystemLowPowerMode = bool(.followLowPowerMode, true)
+        videosMuted = bool(.videosMuted, true)
         batteryThreshold = defaults.object(forKey: Key.batteryThreshold.rawValue) as? Double ?? 0.2
         power = monitor.current
         monitor.onChange = { [weak self] state in self?.power = state }
@@ -56,6 +59,7 @@ public final class PlaybackPolicy {
         case powerSaving = "playback.powerSaving"
         case batteryThreshold = "playback.batteryThreshold"
         case followLowPowerMode = "playback.followLowPowerMode"
+        case videosMuted = "playback.videosMuted"
     }
 
     private func store(_ value: Any, _ key: Key) {
@@ -79,4 +83,5 @@ public extension Optional where Wrapped == PlaybackPolicy {
     @MainActor var canAutoplayVideos: Bool { self?.canAutoplayVideos ?? true }
     @MainActor var canAutoplayGIFs: Bool { self?.canAutoplayGIFs ?? true }
     @MainActor var canAnimateStickers: Bool { self?.canAnimateStickers ?? true }
+    @MainActor var videosMuted: Bool { self?.videosMuted ?? true }
 }
