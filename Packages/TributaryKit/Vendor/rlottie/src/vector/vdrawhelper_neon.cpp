@@ -1,4 +1,4 @@
-#if defined(__ARM_NEON__)
+#if defined(RLOTTIE_USE_ARM_NEON_ASM)
 
 #include "vdrawhelper.h"
 

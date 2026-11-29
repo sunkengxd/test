@@ -759,7 +759,7 @@ void VSpanData::updateSpanFunc()
     }
 }
 
-#if !defined(__SSE2__) && !defined(__ARM_NEON__)
+#if !defined(__SSE2__) && !defined(RLOTTIE_USE_ARM_NEON_ASM)
 void memfill32(uint32_t *dest, uint32_t value, int length)
 {
     // let compiler do the auto vectorization.

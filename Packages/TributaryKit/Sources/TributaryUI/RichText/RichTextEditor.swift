@@ -22,6 +22,7 @@ public final class RichTextEditorController {
 
 /// The comment composer's text field: TextKit 2, so custom emoji you insert are live, animated
 /// attachments, exactly like they appear once sent. Grows from one to `maxLines` lines, then scrolls.
+@MainActor
 public struct RichTextEditor {
     @Binding var text: StyledText
     let controller: RichTextEditorController
@@ -63,6 +64,7 @@ public struct RichTextEditor {
 
     private var maxHeight: CGFloat { RichTextBuilder.bodyFont.lineHeight * CGFloat(maxLines) }
 
+    @MainActor
     public final class Coordinator: NSObject {
         var parent: RichTextEditor
         /// The last value this editor reported, to tell our own edits from outside changes.

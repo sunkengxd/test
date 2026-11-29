@@ -9,6 +9,7 @@ import AppKit
 /// Read-only rich text backed by TextKit 2, used for text that contains custom emoji: each emoji
 /// is an attachment view running on the shared animation clock, so text with dozens of animated
 /// emoji costs no SwiftUI re-rendering per frame. Links, selection and spoilers work as usual.
+@MainActor
 struct RichTextView {
     let text: StyledText
     let accent: Color
