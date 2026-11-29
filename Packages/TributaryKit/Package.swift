@@ -1,29 +1,9 @@
 // swift-tools-version: 6.2
-import Foundation
 import PackageDescription
 
 // Swift 5 language mode is used for targets that touch TDLibKit (whose generated
 // types are not Sendable) and for UI targets; the pure domain module is Swift 6.
 let lenient: [SwiftSetting] = [.swiftLanguageMode(.v5)]
-
-// libvpx (VP9 video stickers) is a prebuilt XCFramework made by scripts/build-libvpx.sh. When it
-// hasn't been built yet, everything still compiles and video stickers fall back to stills.
-let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let hasVPX = FileManager.default.fileExists(
-    atPath: packageDirectory.appendingPathComponent("Vendor/VPX.xcframework").path
-)
-
-var animationDependencies: [Target.Dependency] = ["TributaryModel", "RLottie"]
-var animationSettings = lenient
-var vpxTargets: [Target] = []
-if hasVPX {
-    animationDependencies.append("CVPXShim")
-    animationSettings.append(.define("TRIBUTARY_VPX"))
-    vpxTargets = [
-        .binaryTarget(name: "VPX", path: "Vendor/VPX.xcframework"),
-        .target(name: "CVPXShim", dependencies: ["VPX"]),
-    ]
-}
 
 let package = Package(
     name: "TributaryKit",
@@ -79,7 +59,21 @@ let package = Package(
                 .define("RLOTTIE_BUILD"),
             ]
         ),
-        .target(name: "TributaryAnimation", dependencies: animationDependencies, swiftSettings: animationSettings),
+        // libvpx's VP9 decoder (portable C, generated generic config) plus a tiny C facade. See
+        // Vendor/libvpx/VENDORED.md; scripts/update-libvpx.sh regenerates it for a new libvpx release.
+        .target(
+            name: "CVPX",
+            path: "Vendor/libvpx",
+            exclude: ["LICENSE", "PATENTS", "AUTHORS", "VENDORED.md"],
+            publicHeadersPath: "shim/include",
+            cSettings: [
+                .headerSearchPath("."),
+                .headerSearchPath("config"),
+                .define("NDEBUG", .when(configuration: .release)),
+                .unsafeFlags(["-w"]), // third-party code: don't flood the build log with its warnings
+            ]
+        ),
+        .target(name: "TributaryAnimation", dependencies: ["TributaryModel", "RLottie", "CVPX"], swiftSettings: lenient),
 
         .target(
             name: "TributaryUI",
@@ -96,7 +90,7 @@ let package = Package(
 
         // Tests
         .testTarget(name: "TributaryDataTests", dependencies: ["TributaryData", "TributaryModel"]),
-        .testTarget(name: "TributaryAnimationTests", dependencies: ["TributaryAnimation"]),
-    ] + vpxTargets,
+        .testTarget(name: "TributaryAnimationTests", dependencies: ["TributaryAnimation"], resources: [.copy("Fixtures")]),
+    ],
     cxxLanguageStandard: .cxx14
 )

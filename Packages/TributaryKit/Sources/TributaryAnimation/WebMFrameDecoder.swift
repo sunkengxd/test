@@ -1,6 +1,5 @@
-#if TRIBUTARY_VPX
 import Accelerate
-import CVPXShim
+import CVPX
 import Foundation
 
 /// Decodes Telegram video stickers: VP9 in WebM, with the alpha channel as a second VP9 stream.
@@ -131,4 +130,3 @@ public final class WebMFrameDecoder: FrameDecoder {
         }
     }
 }
-#endif

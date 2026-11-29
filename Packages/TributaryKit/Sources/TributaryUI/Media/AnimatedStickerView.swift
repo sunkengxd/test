@@ -19,8 +19,7 @@ enum StickerAnimationLoader {
                 AnimationDecoders.lottie(tgsAt: url, cacheKey: key)
             }
         case .video(let file):
-            guard AnimationDecoders.supportsVideoStickers,
-                  let url = await loader.url(for: file, priority: .preview) else { return nil }
+            guard let url = await loader.url(for: file, priority: .preview) else { return nil }
             return await AnimationStore.shared.animation(key: "webm-\(file.id)", pixelWidth: pixels, pixelHeight: pixels) {
                 AnimationDecoders.webm(at: url)
             }

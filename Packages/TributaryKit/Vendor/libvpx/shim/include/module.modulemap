@@ -1,0 +1,4 @@
+module CVPX {
+    header "CVPXShim.h"
+    export *
+}

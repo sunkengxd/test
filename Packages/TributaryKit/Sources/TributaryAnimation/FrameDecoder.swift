@@ -43,27 +43,15 @@ public final class FrameCanvas {
 
 /// Decoder factories for the formats Telegram uses.
 public enum AnimationDecoders {
-    /// Whether WebM/VP9 (video sticker) decoding was compiled in (see scripts/build-libvpx.sh).
-    public static var supportsVideoStickers: Bool {
-        #if TRIBUTARY_VPX
-        true
-        #else
-        false
-        #endif
-    }
-
     /// Telegram .tgs: gzipped Lottie JSON.
     public static func lottie(tgsAt url: URL, cacheKey: String) -> FrameDecoder? {
         guard let data = try? Data(contentsOf: url), let json = Gzip.inflate(data) else { return nil }
         return LottieFrameDecoder(json: json, cacheKey: cacheKey)
     }
 
+    /// Telegram video stickers: VP9 in WebM, with alpha.
     public static func webm(at url: URL) -> FrameDecoder? {
-        #if TRIBUTARY_VPX
         guard let data = try? Data(contentsOf: url) else { return nil }
         return WebMFrameDecoder(data: data)
-        #else
-        return nil
-        #endif
     }
 }

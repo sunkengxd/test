@@ -46,10 +46,8 @@ Requirements: Xcode 26, iOS 26 / macOS 26 SDKs, [XcodeGen](https://github.com/yo
 
 1. Create an app at [my.telegram.org/apps](https://my.telegram.org/apps) to get an API ID and hash.
 2. Run `cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig` and fill in both values. This file is git-ignored.
-3. Optional but recommended: run `scripts/build-libvpx.sh` once (a few minutes) to build the VP9 decoder for video
-   stickers. Without it the app still builds, and video stickers show their still image.
-4. Run `xcodegen generate`, then open `Tributary.xcodeproj`.
-5. Choose your signing team, pick the iOS or macOS destination, and run.
+3. Run `xcodegen generate`, then open `Tributary.xcodeproj`.
+4. Choose your signing team, pick the iOS or macOS destination, and run.
 
 The first package resolve downloads TDLibFramework (about 300 MB).
 
@@ -88,7 +86,8 @@ The app drops to platform views where SwiftUI falls short:
 ### Animation engine
 
 - **Decoders.** rlottie (vendored C++ in `Vendor/rlottie`) renders Lottie; it's fast and thread-safe enough for
-  dozens of small emoji. Video stickers are demuxed in Swift and decoded with libvpx (VP9) through a small C shim;
+  dozens of small emoji. Video stickers are demuxed in Swift and decoded with libvpx
+  (VP9, vendored in `Vendor/libvpx` and compiled as a regular package target) through a small C shim;
   the alpha channel is a second VP9 stream that's merged in with Accelerate.
 - **Frame cache.** Each animation is decoded once per pixel size (sizes are bucketed) and shared by every view
   showing it, so repeated emoji stay in sync. Small animations keep every frame after the first loop; big stickers
@@ -106,6 +105,6 @@ The app drops to platform views where SwiftUI falls short:
 
 ## Known limitations
 
-- Video stickers need the libvpx XCFramework (`scripts/build-libvpx.sh`); it's a portable C build without SIMD,
-  which is fine because frames are decoded once into the cache.
+- libvpx is compiled from vendored source as portable C (no SIMD). That's fine for stickers because each frame is
+  decoded once into the cache. `scripts/update-libvpx.sh <tag>` regenerates the vendored tree for a new release.
 - Sending custom emoji requires Telegram Premium (Telegram's rule); the picker explains this to other users.
