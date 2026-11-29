@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 import TributaryDesignSystem
 import TributaryModel
 import TributaryUI
@@ -15,6 +16,8 @@ public struct FeedView: View {
     @Namespace private var mediaNamespace
     @State private var viewer: MediaViewerRequest?
     @State private var scrollPosition: ScrollPosition
+    @State private var pillReveal = ScrollLinkedReveal()
+    @State private var scrollPhase: ScrollPhase = .idle
 
     public init(
         model: FeedViewModel, selectedPostID: Post.ID? = nil, showsSourceStrip: Bool,
@@ -76,9 +79,12 @@ public struct FeedView: View {
 
     @ViewBuilder private var timeline: some View {
         #if os(iOS)
-        if model.phase == .loaded, !model.posts.isEmpty {
+        // Once the feed has posts, it stays in the collection view, also while a newly picked
+        // source loads (its placeholders are the footer), so the source strip never jumps.
+        if model.phase == .loaded || model.phase == .loading, !model.posts.isEmpty || model.filter != nil {
             FeedCollectionView(
                 posts: model.posts,
+                scope: model.filter,
                 selectedPostID: selectedPostID,
                 header: showsSourceStrip && model.sources.count > 1 ? AnyView(sourceStrip) : nil,
                 footer: AnyView(footer.frame(maxWidth: .infinity)),
@@ -88,7 +94,8 @@ public struct FeedView: View {
                     model.visiblePostsChanged(visible)
                     prefetchBelow(visible)
                 },
-                onRefresh: { await model.refresh() }
+                onRefresh: { await model.refresh() },
+                pillReveal: pillReveal
             )
             .ignoresSafeArea(edges: .vertical)
         } else {
@@ -146,18 +153,33 @@ public struct FeedView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollPosition($scrollPosition, anchor: .top)
+        // The pill follows the reader's own scrolling, point for point.
+        .onScrollPhaseChange { _, phase in
+            scrollPhase = phase
+            if phase == .idle { pillReveal.settle() }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            let top = -geometry.contentInsets.top
+            let bottom = max(top, geometry.contentSize.height - geometry.containerSize.height + geometry.contentInsets.bottom)
+            return min(max(geometry.contentOffset.y, top), bottom)
+        } action: { old, new in
+            if scrollPhase == .interacting || scrollPhase == .decelerating { pillReveal.scrolled(by: new - old) }
+        }
         .onScrollTargetVisibilityChange(idType: Post.ID.self, threshold: 0.35) { visible in
             model.visiblePostsChanged(visible)
             prefetchBelow(visible)
         }
         .onChange(of: model.scrollRequest) { _, request in
             guard let request else { return }
-            if request.animated {
-                withAnimation(.gentle) { scrollPosition.scrollTo(id: request.postID, anchor: .top) }
-            } else {
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { scrollPosition.scrollTo(id: request.postID, anchor: .top) }
+            pillReveal.hide()
+            var transaction = request.animated ? Transaction(animation: .gentle) : Transaction()
+            transaction.disablesAnimations = !request.animated
+            withTransaction(transaction) {
+                switch request.target {
+                case .top: scrollPosition.scrollTo(edge: .top)
+                case .post(let id) where id == model.posts.first?.id: scrollPosition.scrollTo(edge: .top)
+                case .post(let id): scrollPosition.scrollTo(id: id, anchor: .top)
+                }
             }
         }
         .refreshable { await model.refresh() }
@@ -185,7 +207,18 @@ public struct FeedView: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if model.isLoadingOlder || model.hasOlder {
+        if model.posts.isEmpty, model.phase == .loading {
+            // A source picked from the strip, still loading.
+            VStack(spacing: Metrics.feedSpacing) {
+                PostPlaceholder()
+                PostPlaceholder()
+            }
+            .transition(.opacity)
+        } else if model.posts.isEmpty {
+            ContentUnavailableView("No Posts Yet", systemImage: "tray",
+                                   description: Text("New posts from this source will show up here."))
+                .padding(.vertical, 40)
+        } else if model.isLoadingOlder || model.hasOlder {
             ProgressView()
                 .padding(.vertical, 24)
         } else {
@@ -200,11 +233,14 @@ public struct FeedView: View {
         }
     }
 
-    /// Shown while there are posts above the reader they haven't seen. Tapping it is the only way
-    /// the feed scrolls up on its own.
+    /// Offered while there are posts above the reader they haven't seen, and pulled into view by
+    /// scrolling up: it follows the scroll point for point (down hides it the same way) and settles
+    /// to fully in or out when the scroll comes to rest. Tapping it is the only way the feed
+    /// scrolls up on its own.
     @ViewBuilder private var newPostsPill: some View {
         let unseen = model.unseenPosts
-        if !unseen.isEmpty || model.hasNewer {
+        let reveal = pillReveal.progress
+        if !unseen.isEmpty || model.hasNewer, reveal > 0 {
             Button {
                 Task { await model.jumpToLatest() }
             } label: {
@@ -230,7 +266,11 @@ public struct FeedView: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
             .padding(.top, 8)
-            .transition(.move(edge: .top).combined(with: .scale(scale: 0.8)).combined(with: .opacity))
+            .scaleEffect(0.8 + 0.2 * reveal, anchor: .top)
+            .offset(y: -(1 - reveal) * 36)
+            .opacity(Double(min(reveal * 1.5, 1)))
+            .allowsHitTesting(reveal > 0.5)
+            .transition(.scale(scale: 0.8, anchor: .top).combined(with: .opacity))
             .sensoryFeedback(.impact(weight: .light), trigger: unseen.count) { old, new in new > old }
             .accessibilityHint("Scrolls to the newest posts")
         }
@@ -261,6 +301,15 @@ private struct SourceStrip: View {
     let selection: Source.ID?
     let onSelect: (Source.ID?) -> Void
     @Namespace private var ring
+    /// Follows the tap right away (animated), ahead of the model's round trip.
+    @State private var shown: Source.ID?
+
+    init(sources: [Source], selection: Source.ID?, onSelect: @escaping (Source.ID?) -> Void) {
+        self.sources = sources
+        self.selection = selection
+        self.onSelect = onSelect
+        _shown = State(initialValue: selection)
+    }
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -279,12 +328,17 @@ private struct SourceStrip: View {
             .padding(.vertical, 4)
         }
         .scrollIndicators(.hidden)
+        .onChange(of: selection) { _, new in
+            guard new != shown else { return }
+            withAnimation(.snappyBounce) { shown = new }
+        }
     }
 
     private func item(id: Source.ID?, title: String, unread: Bool = false, @ViewBuilder avatar: () -> some View) -> some View {
-        let isSelected = selection == id
+        let isSelected = shown == id
         return Button {
-            withAnimation(.snappyBounce) { onSelect(id) }
+            withAnimation(.snappyBounce) { shown = id }
+            onSelect(id)
         } label: {
             VStack(spacing: 6) {
                 avatar()
@@ -309,6 +363,38 @@ private struct SourceStrip: View {
         .sensoryFeedback(.selection, trigger: isSelected)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+// MARK: - New posts pill
+
+/// How far the "new posts" pill is pulled into view (0...1). It moves with the scroll like
+/// Safari's toolbar, not on a direction change: every point scrolled up reveals a point of it,
+/// every point scrolled down hides one, and when the scroll comes to rest a half-shown pill
+/// settles to whichever side is nearer.
+@MainActor
+@Observable
+final class ScrollLinkedReveal {
+    private(set) var progress: CGFloat = 0
+    /// Points of scrolling between hidden and fully shown.
+    private let distance: CGFloat = 72
+
+    /// `delta` > 0: the content moved up (the reader scrolled down the feed).
+    func scrolled(by delta: CGFloat) {
+        guard delta != 0 else { return }
+        let next = min(max(progress - delta / distance, 0), 1)
+        if next != progress { progress = next }
+    }
+
+    func settle() {
+        let target: CGFloat = progress >= 0.5 ? 1 : 0
+        guard target != progress else { return }
+        withAnimation(.snappy(duration: 0.25)) { progress = target }
+    }
+
+    func hide() {
+        guard progress != 0 else { return }
+        withAnimation(.snappy(duration: 0.25)) { progress = 0 }
     }
 }
 

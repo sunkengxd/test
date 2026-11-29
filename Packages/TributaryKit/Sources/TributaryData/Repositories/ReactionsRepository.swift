@@ -43,7 +43,9 @@ final class TDLibReactionsRepository: ReactionsRepository {
                 staticIcon: StickerMedia(reaction.staticIcon),
                 appear: Self.playable(StickerMedia(reaction.appearAnimation), role: "appear", of: kind),
                 activate: Self.playable(StickerMedia(reaction.activateAnimation), role: "activate", of: kind),
-                effect: Self.playable(StickerMedia(reaction.effectAnimation), role: "effect", of: kind)
+                effect: Self.playable(StickerMedia(reaction.effectAnimation), role: "effect", of: kind),
+                center: reaction.centerAnimation.flatMap { Self.playable(StickerMedia($0), role: "center", of: kind) },
+                around: reaction.aroundAnimation.flatMap { Self.playable(StickerMedia($0), role: "around", of: kind) }
             )
         case .custom(let id, _):
             // Custom emoji play themselves, with one of Telegram's generic reaction effects.

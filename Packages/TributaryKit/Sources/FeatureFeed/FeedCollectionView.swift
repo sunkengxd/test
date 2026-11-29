@@ -14,6 +14,8 @@ import UIKit
 /// instead of the visible content.
 struct FeedCollectionView: UIViewControllerRepresentable {
     let posts: [Post]
+    /// Which timeline this is (the source filter). A change swaps the posts with an animation.
+    let scope: Source.ID?
     let selectedPostID: Post.ID?
     let header: AnyView?
     let footer: AnyView
@@ -21,6 +23,7 @@ struct FeedCollectionView: UIViewControllerRepresentable {
     let cell: (Post) -> AnyView
     let onVisiblePostsChanged: ([Post.ID]) -> Void
     let onRefresh: () async -> Void
+    let pillReveal: ScrollLinkedReveal
 
     @Environment(\.mediaLoader) private var mediaLoader
     @Environment(\.playbackPolicy) private var playbackPolicy
@@ -34,12 +37,13 @@ struct FeedCollectionView: UIViewControllerRepresentable {
         controller.content = .init(
             header: header, footer: footer, cell: cell,
             onVisiblePostsChanged: onVisiblePostsChanged, onRefresh: onRefresh,
-            mediaLoader: mediaLoader, playbackPolicy: playbackPolicy, audioPlayback: audioPlayback
+            mediaLoader: mediaLoader, playbackPolicy: playbackPolicy, audioPlayback: audioPlayback,
+            pillReveal: pillReveal
         )
-        controller.update(posts: posts, selectedPostID: selectedPostID)
+        controller.update(posts: posts, scope: scope, selectedPostID: selectedPostID)
         if let scrollRequest, scrollRequest != controller.lastScrollRequest {
             controller.lastScrollRequest = scrollRequest
-            controller.scroll(to: scrollRequest.postID, animated: scrollRequest.animated)
+            controller.scroll(to: scrollRequest.target, animated: scrollRequest.animated)
         }
     }
 }
@@ -60,6 +64,7 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         var mediaLoader: MediaLoader
         var playbackPolicy: PlaybackPolicy?
         var audioPlayback: AudioPlaybackController?
+        var pillReveal: ScrollLinkedReveal
     }
 
     var content: Content?
@@ -73,6 +78,10 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
     private var selectedPostID: Post.ID?
     private var visibility: [Post.ID: CellVisibility] = [:]
     private var reportedVisible: [Post.ID] = []
+    private var scope: Source.ID??
+    /// For the pill: the last offset seen, and offset moves made by the layout rather than the reader.
+    private var lastOffset: CGFloat?
+    private var offsetAdjustment: CGFloat = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -112,6 +121,7 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         }
         layout.identifier = { [weak self] indexPath in self?.dataSource.itemIdentifier(for: indexPath) }
         layout.estimate = { [weak self] item, width in self?.estimatedHeight(for: item, width: width) ?? 300 }
+        layout.onOffsetAdjustment = { [weak self] delta in self?.offsetAdjustment += delta }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -151,9 +161,13 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
 
     // MARK: Updates
 
-    func update(posts newPosts: [Post], selectedPostID newSelection: Post.ID?) {
-        guard isViewLoaded else { loadViewIfNeeded(); return update(posts: newPosts, selectedPostID: newSelection) }
-        let anchor = captureAnchor()
+    func update(posts newPosts: [Post], scope newScope: Source.ID?, selectedPostID newSelection: Post.ID?) {
+        guard isViewLoaded else { loadViewIfNeeded(); return update(posts: newPosts, scope: newScope, selectedPostID: newSelection) }
+        // Another source: the posts are swapped with an animation, and the reader goes to the top
+        // (the view model asks for it). Within a timeline, the reading position is kept instead.
+        let switchesScope = scope != nil && scope != .some(newScope)
+        scope = .some(newScope)
+        let anchor = switchesScope ? nil : captureAnchor()
 
         var changed: [Post.ID] = newPosts.filter { posts[$0.id] != nil && posts[$0.id] != $0 }.map(\.id)
         if newSelection != selectedPostID {
@@ -174,8 +188,15 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         let reconfigure = (changed.map(FeedItem.post) + [.header, .footer]).filter { existing.contains($0) && items.contains($0) }
         snapshot.reconfigureItems(Array(Set(reconfigure)))
 
-        dataSource.apply(snapshot, animatingDifferences: false)
-        restore(anchor)
+        if switchesScope {
+            layout.animatesTransitions = true
+            dataSource.apply(snapshot, animatingDifferences: true) { [weak self] in
+                self?.layout.animatesTransitions = false
+            }
+        } else {
+            dataSource.apply(snapshot, animatingDifferences: false)
+            restore(anchor)
+        }
         reportVisibility()
     }
 
@@ -198,22 +219,60 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         guard let frame = layout.layoutAttributesForItem(at: indexPath)?.frame else { return }
         let target = frame.minY - anchor.offset
         if abs(target - collectionView.contentOffset.y) > 0.5 {
+            offsetAdjustment += target - collectionView.contentOffset.y
             collectionView.contentOffset.y = target
         }
     }
 
-    func scroll(to id: Post.ID, animated: Bool) {
-        guard let indexPath = dataSource.indexPath(for: .post(id)) else { return }
-        collectionView.layoutIfNeeded()
-        guard let frame = layout.layoutAttributesForItem(at: indexPath)?.frame else { return }
-        let target = frame.minY - Metrics.feedSpacing - collectionView.adjustedContentInset.top
-        collectionView.setContentOffset(CGPoint(x: 0, y: max(target, -collectionView.adjustedContentInset.top)), animated: animated)
+    func scroll(to target: FeedViewModel.ScrollRequest.Target, animated: Bool) {
+        let top = -collectionView.adjustedContentInset.top
+        let offset: CGFloat
+        switch target {
+        case .top:
+            offset = top
+        case .post(let id):
+            // The first post is the top of the list: show what's above it (the source strip) too.
+            guard let indexPath = dataSource.indexPath(for: .post(id)) else { return }
+            if id == order.first {
+                offset = top
+            } else {
+                collectionView.layoutIfNeeded()
+                guard let frame = layout.layoutAttributesForItem(at: indexPath)?.frame else { return }
+                offset = max(frame.minY - Metrics.feedSpacing + top, top)
+            }
+        }
+        content?.pillReveal.hide()
+        collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: animated)
     }
 
     // MARK: Visibility
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         reportVisibility()
+        trackPill(scrollView)
+    }
+
+    /// The pill follows the reader's own scrolling point for point; offset changes the reader
+    /// didn't make (programmatic scrolls, rows resizing above the screen, rubber-banding) don't count.
+    private func trackPill(_ scrollView: UIScrollView) {
+        let insets = scrollView.adjustedContentInset
+        let minY = -insets.top
+        let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
+        let y = min(max(scrollView.contentOffset.y, minY), maxY)
+        defer {
+            lastOffset = y
+            offsetAdjustment = 0
+        }
+        guard let lastOffset, scrollView.isTracking || scrollView.isDecelerating else { return }
+        content?.pillReveal.scrolled(by: y - lastOffset - offsetAdjustment)
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { content?.pillReveal.settle() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        content?.pillReveal.settle()
     }
 
     private func reportVisibility() {
@@ -288,9 +347,14 @@ final class FeedCell: UICollectionViewCell {
 final class AnchoredFeedLayout: UICollectionViewLayout {
     var identifier: ((IndexPath) -> FeedItem?)?
     var estimate: ((FeedItem, CGFloat) -> CGFloat)?
+    /// Moves of the content offset made to keep the screen still (not the reader scrolling).
+    var onOffsetAdjustment: ((CGFloat) -> Void)?
+    /// While switching timelines: posts arriving slide up and fade in, departing ones fade out.
+    var animatesTransitions = false
 
     private var heights: [FeedItem: CGFloat] = [:]
     private var frames: [CGRect] = []
+    private var previousFrames: [CGRect] = []
     private var contentHeight: CGFloat = 0
     private var measuredWidth: CGFloat = 0
 
@@ -315,6 +379,7 @@ final class AnchoredFeedLayout: UICollectionViewLayout {
         }
         let x = (boundsWidth - width) / 2
         var y = verticalInset
+        previousFrames = frames
         frames = []
         let count = collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
         for index in 0..<count {
@@ -347,6 +412,27 @@ final class AnchoredFeedLayout: UICollectionViewLayout {
         return attributes
     }
 
+    override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard animatesTransitions, frames.indices.contains(itemIndexPath.item) else {
+            return super.initialLayoutAttributesForAppearingItem(at: itemIndexPath)
+        }
+        let attributes = self.attributes(at: itemIndexPath.item)
+        attributes.alpha = 0
+        attributes.transform = CGAffineTransform(translationX: 0, y: 28).scaledBy(x: 0.97, y: 0.97)
+        return attributes
+    }
+
+    override func finalLayoutAttributesForDisappearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard animatesTransitions, previousFrames.indices.contains(itemIndexPath.item) else {
+            return super.finalLayoutAttributesForDisappearingItem(at: itemIndexPath)
+        }
+        let attributes = UICollectionViewLayoutAttributes(forCellWith: itemIndexPath)
+        attributes.frame = previousFrames[itemIndexPath.item]
+        attributes.alpha = 0
+        attributes.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+        return attributes
+    }
+
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
         abs(newBounds.width - (collectionView?.bounds.width ?? 0)) > 0.5
     }
@@ -366,6 +452,7 @@ final class AnchoredFeedLayout: UICollectionViewLayout {
         let visibleTop = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
         if original.frame.minY < visibleTop - 0.5 {
             context.contentOffsetAdjustment = CGPoint(x: 0, y: delta)
+            onOffsetAdjustment?(delta)
         }
         return context
     }

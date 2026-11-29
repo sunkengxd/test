@@ -196,7 +196,7 @@ public struct PostCard: View {
                 .padding(.horizontal, Metrics.cardPadding)
                 .contentShape(.rect)
                 .onTapGesture(count: 2) {
-                    // The reaction chip plays Telegram's activate + effect animation when it appears.
+                    // The reaction chip plays Telegram's tap animation when it appears.
                     ReactionCelebrations.shared.expect(nil, for: celebrationKey)
                     actions.quickReact()
                 }

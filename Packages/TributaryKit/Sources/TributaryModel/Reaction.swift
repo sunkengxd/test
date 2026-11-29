@@ -62,14 +62,33 @@ public extension Array where Element == Reaction {
 /// icon plus a larger effect animation bursting around it.
 public struct ReactionAnimations: Hashable, Sendable {
     public var staticIcon: StickerMedia
+    /// Plays when the reaction shows up in the picker; ends on the reaction's resting pose.
     public var appear: StickerMedia?
+    /// Telegram's large, double-tap variant (drawn bigger than the icon).
     public var activate: StickerMedia?
     public var effect: StickerMedia?
+    /// Plays in the icon's own frame when a chip is tapped, ending on the resting pose.
+    public var center: StickerMedia?
+    /// The burst around the icon that goes with `center`, three times the icon's size.
+    public var around: StickerMedia?
 
-    public init(staticIcon: StickerMedia, appear: StickerMedia?, activate: StickerMedia?, effect: StickerMedia?) {
+    public init(staticIcon: StickerMedia, appear: StickerMedia?, activate: StickerMedia?, effect: StickerMedia?,
+                center: StickerMedia? = nil, around: StickerMedia? = nil) {
         self.staticIcon = staticIcon
         self.appear = appear
         self.activate = activate
         self.effect = effect
+        self.center = center
+        self.around = around
+    }
+
+    /// Files worth having on disk before the reader taps the reaction.
+    public var tapFiles: [FileRef] {
+        [center ?? activate, around ?? effect].compactMap { sticker in
+            switch sticker?.animation {
+            case .lottie(let file), .video(let file): file
+            case nil: nil
+            }
+        }
     }
 }

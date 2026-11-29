@@ -21,7 +21,12 @@ public final class FeedViewModel {
 
     /// A one-shot instruction for the view to scroll (switching sources, or an explicit jump).
     public struct ScrollRequest: Equatable {
-        public let postID: Post.ID
+        public enum Target: Equatable {
+            /// The very top of the list, source strip included.
+            case top
+            case post(Post.ID)
+        }
+        public let target: Target
         public let animated: Bool
         let token = UUID()
     }
@@ -149,7 +154,9 @@ public final class FeedViewModel {
         newestSeen = snapshot.newestSeen
         anchorID = posts.first?.id
         phase = posts.isEmpty ? .loading : .loaded
-        if let first = posts.first { scrollRequest = ScrollRequest(postID: first.id, animated: false) }
+        // The source's saved post is the first one in its snapshot: show it right under the strip
+        // the reader just tapped, which stays where it is.
+        scrollRequest = ScrollRequest(target: .top, animated: true)
         observe(scope)
         await activate()
     }
@@ -169,9 +176,17 @@ public final class FeedViewModel {
     public func jumpToLatest() async {
         unseenAbove = []
         if hasNewer {
-            do { try await feed.reload(scope, around: nil) } catch { banner = .wrap(error) }
+            do {
+                try await feed.reload(scope, around: nil)
+                // Take the reloaded posts now: scrolling first would pin the old top post, and the
+                // newest posts would then land above the reader again.
+                apply(feed.snapshot(of: scope))
+            } catch {
+                banner = .wrap(error)
+            }
         }
-        if let first = posts.first { scrollRequest = ScrollRequest(postID: first.id, animated: true) }
+        unseenAbove = []
+        scrollRequest = ScrollRequest(target: .top, animated: true)
     }
 
     // MARK: Reading position (reported by the view)
