@@ -147,6 +147,9 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
                         .environment(\.playbackPolicy, content.playbackPolicy)
                         .environment(\.audioPlayback, content.audioPlayback)
                         .environment(\.cellVisibility, visibility(for: id))
+                        // A reused cell showing another post starts from fresh view state (images,
+                        // reaction animations); reconfiguring the same post keeps it.
+                        .id(id)
                 }
             }
         }

@@ -168,9 +168,12 @@ struct ReactionChip: View {
             if let assets { animations = assets }
             guard let assets else { pop += 1; return }
 
-            async let inline = prepare(assets.center ?? assets.activate, points: size, scale: scale)
-            async let burst = prepare(assets.around ?? assets.effect, points: size * 3, scale: scale)
-            let prepared = PreparedCelebration(inline: await inline, burst: await burst)
+            // Same frame the icon is drawn in, so the hand-back is pixel-identical; the burst is
+            // three times that frame (Telegram's proportions).
+            let inlineScale: CGFloat = assets.center != nil ? ReactionGlyph.centerScale : 1
+            async let inline = prepare(assets.center ?? assets.activate, points: size * inlineScale, scale: scale)
+            async let burst = prepare(assets.around ?? assets.effect, points: size * inlineScale * 3, scale: scale)
+            let prepared = PreparedCelebration(inline: await inline, burst: await burst, scale: inlineScale)
             guard prepared.inline != nil || prepared.burst != nil else { pop += 1; return }
             withoutAnimation {
                 if prepared.inline != nil { iconHidden = true }
@@ -210,8 +213,10 @@ struct PreparedCelebration {
     let id = UUID()
     /// Plays in the icon's frame.
     let inline: SharedAnimation?
-    /// Plays around the icon, three times its size.
+    /// Plays around the icon, three times the inline frame.
     let burst: SharedAnimation?
+    /// The inline frame relative to the icon's box.
+    let scale: CGFloat
 }
 
 /// Telegram's reaction moment: the inline animation plays in place of the icon while the burst
@@ -229,7 +234,7 @@ struct ReactionCelebration: View {
         ZStack {
             if let burst = celebration.burst, !burstDone {
                 PreparedOneShotView(animation: burst) { burstDone = true; finishIfDone() }
-                    .frame(width: size * 3, height: size * 3)
+                    .frame(width: size * celebration.scale * 3, height: size * celebration.scale * 3)
             }
             if let inline = celebration.inline, !inlineDone {
                 PreparedOneShotView(animation: inline) {
@@ -237,7 +242,7 @@ struct ReactionCelebration: View {
                     inlineDone = true
                     finishIfDone()
                 }
-                .frame(width: size, height: size)
+                .frame(width: size * celebration.scale, height: size * celebration.scale)
             }
         }
         .allowsHitTesting(false)
@@ -282,6 +287,10 @@ public struct ReactionGlyph: View {
 
     private var assets: ReactionAnimations? { animations ?? loaded }
     private var restingAnimation: StickerMedia? { assets?.center ?? assets?.appear }
+    /// Telegram draws a reaction's center animation at twice the icon's box (the emoji fills only
+    /// the middle of its canvas), overflowing it.
+    private var restingScale: CGFloat { assets?.center != nil ? ReactionGlyph.centerScale : 1 }
+    static let centerScale: CGFloat = 2
     private var animates: Bool { policy.animatesReactions(reduceMotion: reduceMotion) }
     private var usesEndFrame: Bool {
         if case .emoji = kind { return animates && !endFrameFailed && restingAnimation != nil }
@@ -293,6 +302,7 @@ public struct ReactionGlyph: View {
             if usesEndFrame {
                 if let endFrame {
                     endFrame.image.resizable().scaledToFit()
+                        .frame(width: size * restingScale, height: size * restingScale)
                         .transition(.opacity)
                 }
             } else if let icon = assets?.staticIcon {
@@ -312,7 +322,7 @@ public struct ReactionGlyph: View {
         }
         .task(id: usesEndFrame) {
             guard usesEndFrame, endFrame == nil, let resting = restingAnimation else { return }
-            let pixels = StickerAnimationLoader.pixelSize(for: size, scale: displayScale)
+            let pixels = StickerAnimationLoader.pixelSize(for: size * restingScale, scale: displayScale)
             let frame = await StickerAnimationLoader.lastFrame(of: resting, pixels: pixels, loader: loader)
             if let frame { endFrame = frame } else if !Task.isCancelled { endFrameFailed = true }
         }
@@ -330,6 +340,8 @@ public struct ReactionBar: View {
 
     @State private var isPickerPresented = false
     @State private var isConfirmingStar = false
+    /// What's on screen; follows `reactions` with an animation of its own.
+    @State private var shown: [Reaction]
 
     /// `celebrationKey` identifies the message, so the reader's own reactions get Telegram's animation.
     public init(
@@ -343,6 +355,7 @@ public struct ReactionBar: View {
         self.celebrationKey = celebrationKey
         self.loadAvailable = loadAvailable
         self.onToggle = onToggle
+        _shown = State(initialValue: reactions)
     }
 
     /// Chips start their own animation on tap; reactions picked elsewhere leave a note for the
@@ -357,7 +370,7 @@ public struct ReactionBar: View {
 
     public var body: some View {
         FlowLayout(spacing: 6, lineSpacing: 6) {
-            ForEach(reactions) { reaction in
+            ForEach(shown) { reaction in
                 ReactionChip(reaction: reaction, accent: reaction.kind == .paid ? .orange : accent,
                              compact: compact, celebrationKey: celebrationKey) {
                     if reaction.kind == .paid { isConfirmingStar = true } else { react(reaction.kind, fromChip: true) }
@@ -389,8 +402,12 @@ public struct ReactionBar: View {
                 .presentationCompactAdaptation(.popover)
             }
         }
-        // Chips are added and removed through the store too: animate their arrival and departure.
-        .animation(.snappyBounce, value: reactions.map(\.kind))
+        // Reactions change through the store, outside any animation (and the feed applies them
+        // without one): chips moving, arriving and leaving are animated here.
+        .onChange(of: reactions) { _, new in
+            guard new != shown else { return }
+            withAnimation(.snappyBounce) { shown = new }
+        }
         .confirmationDialog("Send a Star?", isPresented: $isConfirmingStar, titleVisibility: .visible) {
             Button("Send ⭐️ 1 Star") {
                 withAnimation(.snappyBounce) { onToggle(.paid) }
