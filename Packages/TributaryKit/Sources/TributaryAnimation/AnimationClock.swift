@@ -54,8 +54,14 @@ public final class AnimationClock: NSObject {
         let delta = lastTimestamp.map { min(now - $0, 0.1) } ?? 0
         lastTimestamp = now
         for animation in active.values {
-            guard let image = animation.advance(by: delta) else { continue }
-            for view in animation.viewers.allObjects { view.display(image) }
+            switch animation.advance(by: delta) {
+            case .unchanged:
+                break
+            case .frame(let image):
+                for view in animation.viewers.allObjects { view.display(image) }
+            case .finished:
+                for view in animation.viewers.allObjects { view.playbackFinished() }
+            }
         }
     }
 }

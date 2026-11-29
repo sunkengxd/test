@@ -12,6 +12,22 @@ public final class AnimationStore: @unchecked Sendable {
     private let lock = NSLock()
     private var inFlight: [String: Task<SharedAnimation?, Never>] = [:]
 
+    /// A private animation that plays once from the start (reaction effects). Not cached: each
+    /// play needs its own playback position.
+    public func oneShot(
+        pixelWidth: Int, pixelHeight: Int, makeDecoder: @escaping @Sendable () -> FrameDecoder?
+    ) async -> SharedAnimation? {
+        await Task.detached(priority: .userInitiated) { () -> SharedAnimation? in
+            guard let decoder = makeDecoder(),
+                  let animation = SharedAnimation(key: "oneshot-\(UUID().uuidString)", decoder: decoder,
+                                                  pixelWidth: pixelWidth, pixelHeight: pixelHeight, loops: false)
+            else { return nil }
+            animation.prepareFirstFrame()
+            animation.prefetch(after: 0)
+            return animation
+        }.value
+    }
+
     /// Returns the shared animation for `key`, creating it with `makeDecoder` (run in the
     /// background) when needed. The first frame is ready when this returns.
     public func animation(

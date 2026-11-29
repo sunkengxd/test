@@ -21,6 +21,9 @@ open class AnimationLayerView: PlatformView {
         }
     }
 
+    /// Called once when a one-shot animation reaches its last frame.
+    public var onFinished: (() -> Void)?
+
     /// When false the view shows the first frame only (power saving, autoplay off).
     public final var isPlaying = true {
         didSet { if isPlaying != oldValue { showCurrentFrame(); updateRegistration() } }
@@ -56,6 +59,16 @@ open class AnimationLayerView: PlatformView {
     }
     open override var isFlipped: Bool { true }
     #endif
+
+    func playbackFinished() {
+        if let animation, isRegistered {
+            AnimationClock.shared.unregister(self, from: animation)
+            isRegistered = false
+        }
+        let callback = onFinished
+        onFinished = nil
+        callback?()
+    }
 
     func display(_ image: CGImage) {
         CATransaction.begin()

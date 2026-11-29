@@ -43,6 +43,7 @@ public struct CommentBubble: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var swipeOffset: CGFloat = 0
 
+    private var celebrationKey: String { "\(comment.chatID):\(comment.id)" }
     private var nameColor: Color { PeerPalette.nameColor(for: comment.author.avatar.colorSeed) }
     private var isOutgoing: Bool { comment.isOutgoing }
 
@@ -61,6 +62,7 @@ public struct CommentBubble: View {
                 bubble
                 if !comment.reactions.isEmpty {
                     ReactionBar(reactions: comment.reactions, accent: isOutgoing ? .accentColor : nameColor, compact: true,
+                                celebrationKey: celebrationKey,
                                 loadAvailable: loadAvailableReactions, onToggle: onToggleReaction)
                         .fixedSize()
                 }
@@ -162,7 +164,10 @@ public struct CommentBubble: View {
         }
         ControlGroup {
             ForEach(["👍", "❤️", "🔥", "😁", "😢", "🙏"], id: \.self) { emoji in
-                Button(emoji) { onToggleReaction(.emoji(emoji)) }
+                Button(emoji) {
+                    ReactionCelebrations.shared.expect(.emoji(emoji), for: celebrationKey)
+                    onToggleReaction(.emoji(emoji))
+                }
             }
         }
         .controlGroupStyle(.compactMenu)

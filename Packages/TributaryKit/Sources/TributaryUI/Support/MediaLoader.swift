@@ -16,19 +16,23 @@ public struct MediaLoader: Sendable {
     public var cachedURL: @Sendable (FileRef) -> URL?
     /// Starts low-priority downloads for files the reader is about to reach.
     public var prefetch: @Sendable ([FileRef]) -> Void
+    /// Telegram's animation set for a reaction.
+    public var reactionAnimations: @Sendable (ReactionKind) async -> ReactionAnimations?
 
     public init(
         download: @escaping @Sendable (FileRef, Priority) -> AsyncStream<DownloadProgress>,
         readRange: @escaping @Sendable (FileRef, Int64, Int64) async -> Data? = { _, _, _ in nil },
         customEmoji: @escaping @Sendable ([Int64]) async -> [Int64: StickerMedia] = { _ in [:] },
         cachedURL: @escaping @Sendable (FileRef) -> URL? = { _ in nil },
-        prefetch: @escaping @Sendable ([FileRef]) -> Void = { _ in }
+        prefetch: @escaping @Sendable ([FileRef]) -> Void = { _ in },
+        reactionAnimations: @escaping @Sendable (ReactionKind) async -> ReactionAnimations? = { _ in nil }
     ) {
         self.download = download
         self.readRange = readRange
         self.customEmoji = customEmoji
         self.cachedURL = cachedURL
         self.prefetch = prefetch
+        self.reactionAnimations = reactionAnimations
     }
 
     public func url(for file: FileRef, priority: Priority) async -> URL? {

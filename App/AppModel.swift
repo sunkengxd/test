@@ -40,13 +40,14 @@ final class AppModel {
     }
 
     var mediaLoader: MediaLoader {
-        guard let media = container?.media else { return .unavailable }
+        guard let media = container?.media, let reactions = container?.reactions else { return .unavailable }
         return MediaLoader(
             download: { file, priority in media.download(file, priority: DownloadPriority(priority)) },
             readRange: { file, offset, length in try? await media.read(file, offset: offset, length: length) },
             customEmoji: { ids in await media.customEmoji(ids) },
             cachedURL: { file in media.cachedURL(for: file) },
-            prefetch: { files in media.prefetch(files) }
+            prefetch: { files in media.prefetch(files) },
+            reactionAnimations: { kind in await reactions.animations(for: kind) }
         )
     }
 

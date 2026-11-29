@@ -57,7 +57,6 @@ public struct PostCard: View {
     private let mediaNamespace: Namespace.ID?
     private let actions: PostActions
 
-    @State private var burstTrigger = 0
 
     public init(post: Post, style: Style = .feed, isSelected: Bool = false, mediaNamespace: Namespace.ID? = nil, actions: PostActions) {
         self.post = post
@@ -68,6 +67,7 @@ public struct PostCard: View {
     }
 
     private var accent: Color { PeerPalette.nameColor(for: post.source.avatar.colorSeed) }
+    private var celebrationKey: String { "\(post.id.chatID):\(post.anchorMessageID)" }
     private var hasText: Bool { !post.text.isEmpty }
 
     public var body: some View {
@@ -80,7 +80,6 @@ public struct PostCard: View {
             // Double-tap to react works on the text only: over media it would delay every single
             // tap (and swallow taps meant for the video controls).
             content
-                .overlay { ReactionBurst(trigger: burstTrigger) }
 
             footer
                 .padding(.horizontal, Metrics.cardPadding)
@@ -197,7 +196,8 @@ public struct PostCard: View {
                 .padding(.horizontal, Metrics.cardPadding)
                 .contentShape(.rect)
                 .onTapGesture(count: 2) {
-                    burstTrigger += 1
+                    // The reaction chip plays Telegram's activate + effect animation when it appears.
+                    ReactionCelebrations.shared.expect(nil, for: celebrationKey)
                     actions.quickReact()
                 }
         }
@@ -210,6 +210,7 @@ public struct PostCard: View {
             ReactionBar(
                 reactions: post.interactions.reactions,
                 accent: accent,
+                celebrationKey: celebrationKey,
                 loadAvailable: actions.loadAvailableReactions,
                 onToggle: actions.toggleReaction
             )
@@ -280,42 +281,6 @@ private struct CommentsBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel(replies.count == 0 ? "Leave a comment" : "\(replies.count) comments")
         }
-    }
-}
-
-/// Heart pop shown on double-tap.
-private struct ReactionBurst: View {
-    let trigger: Int
-
-    var body: some View {
-        Image(systemName: "heart.fill")
-            .font(.system(size: 84))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-            .keyframeAnimator(initialValue: BurstValues(), trigger: trigger) { content, value in
-                content
-                    .scaleEffect(value.scale)
-                    .opacity(value.opacity)
-            } keyframes: { _ in
-                KeyframeTrack(\.scale) {
-                    CubicKeyframe(0.2, duration: 0.01)
-                    SpringKeyframe(1.15, duration: 0.25, spring: .bouncy)
-                    SpringKeyframe(1.0, duration: 0.2)
-                    CubicKeyframe(1.3, duration: 0.25)
-                }
-                KeyframeTrack(\.opacity) {
-                    CubicKeyframe(trigger == 0 ? 0 : 1, duration: 0.01)
-                    LinearKeyframe(1, duration: 0.45)
-                    CubicKeyframe(0, duration: 0.25)
-                }
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    struct BurstValues {
-        var scale: CGFloat = 0
-        var opacity: Double = 0
     }
 }
 

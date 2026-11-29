@@ -27,7 +27,8 @@ public final class DataContainer: Sendable {
         let peers = PeerStore(client: client)
         let mapper = MessageMapper(peers: peers)
         let selection = SelectionStore()
-        let reactions = TDLibReactionsRepository(client: client)
+        let customEmoji = CustomEmojiRepository(client: client)
+        let reactions = TDLibReactionsRepository(client: client, customEmoji: customEmoji)
 
         self.selection = selection
         self.store = store
@@ -37,7 +38,7 @@ public final class DataContainer: Sendable {
         self.feed = TDLibFeedRepository(client: client, mapper: mapper, store: store, reactions: reactions)
         self.comments = TDLibCommentsRepository(client: client, mapper: mapper)
         self.reactions = reactions
-        self.media = TDLibMediaRepository(client: client, customEmoji: CustomEmojiRepository(client: client))
+        self.media = TDLibMediaRepository(client: client, customEmoji: customEmoji)
         self.polls = TDLibPollsRepository(client: client)
         self.emoji = TDLibEmojiRepository(client: client)
     }

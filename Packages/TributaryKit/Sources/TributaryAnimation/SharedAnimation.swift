@@ -14,6 +14,8 @@ public final class SharedAnimation: @unchecked Sendable {
     public let pixelHeight: Int
     /// Approximate memory held, for the store's cost accounting.
     public let estimatedCost: Int
+    /// Looping animations wrap around; one-shots (reaction effects) stop on their last frame.
+    public let loops: Bool
 
     private let decoder: FrameDecoder
     private let canvas: FrameCanvas
@@ -34,7 +36,7 @@ public final class SharedAnimation: @unchecked Sendable {
     @MainActor var elapsed: Double = 0
     @MainActor let viewers = NSHashTable<AnimationLayerView>.weakObjects()
 
-    init?(key: String, decoder: FrameDecoder, pixelWidth: Int, pixelHeight: Int) {
+    init?(key: String, decoder: FrameDecoder, pixelWidth: Int, pixelHeight: Int, loops: Bool = true) {
         guard decoder.frameCount > 0, let canvas = FrameCanvas(width: pixelWidth, height: pixelHeight) else { return nil }
         self.key = key
         self.decoder = decoder
@@ -43,6 +45,7 @@ public final class SharedAnimation: @unchecked Sendable {
         self.frameDuration = max(decoder.frameDuration, 1.0 / 60)
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
+        self.loops = loops
         let frameBytes = pixelWidth * pixelHeight * 4
         self.keepsAllFrames = frameBytes * frameCount <= Self.fullCacheLimit
         self.estimatedCost = frameBytes * (keepsAllFrames ? frameCount : Self.lookahead + 1)
@@ -97,23 +100,30 @@ public final class SharedAnimation: @unchecked Sendable {
         return canvas.makeImage()
     }
 
-    /// Moves playback forward; returns the new frame when it changed. Stalls rather than skipping
-    /// when the next frame isn't decoded yet.
-    @MainActor func advance(by delta: Double) -> CGImage? {
-        guard frameCount > 1 else { return nil }
+    enum Step {
+        case unchanged
+        case frame(CGImage)
+        /// A one-shot reached its end.
+        case finished
+    }
+
+    /// Moves playback forward. Stalls rather than skipping when the next frame isn't decoded yet.
+    @MainActor func advance(by delta: Double) -> Step {
+        guard frameCount > 1 else { return loops ? .unchanged : .finished }
         elapsed += delta
-        guard elapsed >= frameDuration else { return nil }
+        guard elapsed >= frameDuration else { return .unchanged }
+        if !loops, currentIndex == frameCount - 1 { return .finished }
         let next = (currentIndex + 1) % frameCount
         guard let image = image(at: next) else {
             elapsed = frameDuration
             prefetch(after: currentIndex)
-            return nil
+            return .unchanged
         }
         elapsed -= frameDuration
         if elapsed > frameDuration { elapsed = 0 } // don't race to catch up after a hitch
         currentIndex = next
-        prefetch(after: next)
-        return image
+        if loops || next < frameCount - 1 { prefetch(after: next) }
+        return .frame(image)
     }
 
     @MainActor var currentImage: CGImage? {

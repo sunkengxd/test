@@ -5,15 +5,47 @@ import TributaryTelegram
 
 public protocol ReactionsRepository: Sendable {
     func availableReactions(chatID: Int64, messageID: Int64) async throws -> [ReactionKind]
+    /// Telegram's animations for a reaction (nil for paid reactions).
+    func animations(for kind: ReactionKind) async -> ReactionAnimations?
     /// Adds the reaction, or removes it when it's already chosen. `.paid` sends one Telegram Star.
     func toggle(_ kind: ReactionKind, isChosen: Bool, chatID: Int64, messageID: Int64) async throws
 }
 
 final class TDLibReactionsRepository: ReactionsRepository {
     private let client: TelegramClient
+    private let customEmoji: CustomEmojiRepository
+    private let cache = ReactionAnimationCache()
 
-    init(client: TelegramClient) {
+    init(client: TelegramClient, customEmoji: CustomEmojiRepository) {
         self.client = client
+        self.customEmoji = customEmoji
+    }
+
+    func animations(for kind: ReactionKind) async -> ReactionAnimations? {
+        if let cached = await cache.value(for: kind) { return cached }
+        await client.waitUntilAuthorized()
+        let animations: ReactionAnimations?
+        switch kind {
+        case .emoji(let emoji):
+            guard let reaction = try? await client.api.getEmojiReaction(emoji: emoji) else { return nil }
+            animations = ReactionAnimations(
+                staticIcon: StickerMedia(reaction.staticIcon),
+                appear: StickerMedia(reaction.appearAnimation),
+                activate: StickerMedia(reaction.activateAnimation),
+                effect: StickerMedia(reaction.effectAnimation)
+            )
+        case .custom(let id, _):
+            // Custom emoji play themselves, with one of Telegram's generic reaction effects.
+            guard let sticker = await customEmoji.stickers(for: [id])[id] else { return nil }
+            let effects = await cache.customEffects {
+                ((try? await self.client.api.getCustomEmojiReactionAnimations())?.stickers ?? []).map(StickerMedia.init)
+            }
+            animations = ReactionAnimations(staticIcon: sticker, appear: sticker, activate: sticker, effect: effects.randomElement())
+        case .paid:
+            animations = nil
+        }
+        if let animations { await cache.store(animations, for: kind) }
+        return animations
     }
 
     func availableReactions(chatID: Int64, messageID: Int64) async throws -> [ReactionKind] {
@@ -46,5 +78,20 @@ final class TDLibReactionsRepository: ReactionsRepository {
                 )
             }
         }
+    }
+}
+
+private actor ReactionAnimationCache {
+    private var values: [ReactionKind: ReactionAnimations] = [:]
+    private var effects: [StickerMedia]?
+
+    func value(for kind: ReactionKind) -> ReactionAnimations? { values[kind] }
+    func store(_ animations: ReactionAnimations, for kind: ReactionKind) { values[kind] = animations }
+
+    func customEffects(load: () async -> [StickerMedia]) async -> [StickerMedia] {
+        if let effects { return effects }
+        let loaded = await load()
+        effects = loaded
+        return loaded
     }
 }

@@ -27,6 +27,51 @@ enum StickerAnimationLoader {
             return nil
         }
     }
+
+    /// A private, play-once instance (reaction activate/effect animations).
+    static func oneShot(for sticker: StickerMedia, pixels: Int, loader: MediaLoader) async -> SharedAnimation? {
+        switch sticker.animation {
+        case .lottie(let file):
+            guard let url = await loader.url(for: file, priority: .full) else { return nil }
+            let key = "tgs-\(file.cacheKey)"
+            return await AnimationStore.shared.oneShot(pixelWidth: pixels, pixelHeight: pixels) {
+                AnimationDecoders.lottie(tgsAt: url, cacheKey: key)
+            }
+        case .video(let file):
+            guard let url = await loader.url(for: file, priority: .full) else { return nil }
+            return await AnimationStore.shared.oneShot(pixelWidth: pixels, pixelHeight: pixels) {
+                AnimationDecoders.webm(at: url)
+            }
+        case nil:
+            return nil
+        }
+    }
+}
+
+/// Plays a sticker animation once from the start, then reports back (or reports right away if it
+/// can't be loaded, so callers never wait forever).
+struct OneShotStickerView: View {
+    let sticker: StickerMedia
+    let onFinished: () -> Void
+
+    @Environment(\.mediaLoader) private var loader
+    @Environment(\.displayScale) private var displayScale
+    @State private var animation: SharedAnimation?
+    @State private var side: CGFloat = 0
+
+    var body: some View {
+        AnimationLayer(animation: animation, isPlaying: true, onFinished: onFinished)
+            .onGeometryChange(for: CGFloat.self) { min($0.size.width, $0.size.height) } action: { side = $0 }
+            .task(id: side > 0) {
+                guard side > 0, animation == nil else { return }
+                let pixels = StickerAnimationLoader.pixelSize(for: side, scale: displayScale)
+                if let loaded = await StickerAnimationLoader.oneShot(for: sticker, pixels: pixels, loader: loader) {
+                    animation = loaded
+                } else {
+                    onFinished()
+                }
+            }
+    }
 }
 
 /// Stickers, custom emoji and reactions. Animated ones run on the shared animation clock (and stay
@@ -71,12 +116,14 @@ public struct AnimatedStickerView: View {
 struct AnimationLayer {
     let animation: SharedAnimation?
     let isPlaying: Bool
+    var onFinished: (() -> Void)? = nil
 }
 
 #if os(iOS)
 extension AnimationLayer: UIViewRepresentable {
     func makeUIView(context: Context) -> AnimationLayerView { AnimationLayerView(frame: .zero) }
     func updateUIView(_ view: AnimationLayerView, context: Context) {
+        view.onFinished = onFinished
         view.isPlaying = isPlaying
         view.animation = animation
     }
@@ -85,6 +132,7 @@ extension AnimationLayer: UIViewRepresentable {
 extension AnimationLayer: NSViewRepresentable {
     func makeNSView(context: Context) -> AnimationLayerView { AnimationLayerView(frame: .zero) }
     func updateNSView(_ view: AnimationLayerView, context: Context) {
+        view.onFinished = onFinished
         view.isPlaying = isPlaying
         view.animation = animation
     }

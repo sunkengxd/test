@@ -56,3 +56,20 @@ public extension Array where Element == Reaction {
         return result
     }
 }
+
+/// Telegram's animation set for a reaction, as the official apps use it: a static icon for chips,
+/// an appear animation for the picker, and, when you react, the activate animation in place of the
+/// icon plus a larger effect animation bursting around it.
+public struct ReactionAnimations: Hashable, Sendable {
+    public var staticIcon: StickerMedia
+    public var appear: StickerMedia?
+    public var activate: StickerMedia?
+    public var effect: StickerMedia?
+
+    public init(staticIcon: StickerMedia, appear: StickerMedia?, activate: StickerMedia?, effect: StickerMedia?) {
+        self.staticIcon = staticIcon
+        self.appear = appear
+        self.activate = activate
+        self.effect = effect
+    }
+}

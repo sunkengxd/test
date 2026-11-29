@@ -31,7 +31,7 @@ public struct ReactionPicker: View {
                             Button {
                                 onPick(kind)
                             } label: {
-                                ReactionGlyph(kind: kind, size: 30)
+                                PickerReaction(kind: kind, delay: Double(min(index, 24)) * 0.025)
                                     .frame(width: 40, height: 40)
                                     .contentShape(.rect)
                             }
@@ -53,6 +53,36 @@ public struct ReactionPicker: View {
         .frame(width: 7 * 44 + 16)
         .task {
             reactions = await load()
+        }
+    }
+}
+
+/// A reaction in the picker: plays Telegram's appear animation once (staggered across the grid),
+/// then rests on the static icon.
+private struct PickerReaction: View {
+    let kind: ReactionKind
+    let delay: Double
+
+    @Environment(\.mediaLoader) private var loader
+    @Environment(\.playbackPolicy) private var policy
+    @State private var animations: ReactionAnimations?
+    @State private var isAppearing = false
+
+    var body: some View {
+        ZStack {
+            ReactionGlyph(kind: kind, size: 30, animations: animations)
+                .opacity(isAppearing ? 0 : 1)
+            if isAppearing, let appear = animations?.appear {
+                OneShotStickerView(sticker: appear) { isAppearing = false }
+                    .frame(width: 30, height: 30)
+            }
+        }
+        .task(id: kind) {
+            let loaded = await loader.reactionAnimations(kind)
+            animations = loaded
+            guard loaded?.appear != nil, policy.canAnimateStickers else { return }
+            try? await Task.sleep(for: .seconds(delay))
+            isAppearing = true
         }
     }
 }
