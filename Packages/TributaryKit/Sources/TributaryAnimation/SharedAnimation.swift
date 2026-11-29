@@ -1,0 +1,122 @@
+import CoreGraphics
+import Foundation
+
+/// One animation at one pixel size, shared by every view that shows it: ten copies of the same
+/// emoji decode once and stay in sync, the way Telegram does it.
+///
+/// Small animations (emoji, reactions) keep every frame after the first loop. Large ones (stickers)
+/// keep a short window of upcoming frames decoded in the background.
+public final class SharedAnimation: @unchecked Sendable {
+    public let key: String
+    public let frameCount: Int
+    public let frameDuration: Double
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    /// Approximate memory held, for the store's cost accounting.
+    public let estimatedCost: Int
+
+    private let decoder: FrameDecoder
+    private let canvas: FrameCanvas
+    private let keepsAllFrames: Bool
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var frames: [Int: CGImage] = [:]
+    private var wanted: Set<Int> = []
+    private var isDecoding = false
+
+    private static let lookahead = 4
+    /// Animations whose full frame set is under this many bytes are cached whole.
+    private static let fullCacheLimit = 6 * 1024 * 1024
+    private static let workQueue = DispatchQueue(label: "app.tributary.animation", qos: .userInitiated, attributes: .concurrent)
+
+    // Playback position, touched only by the clock on the main thread.
+    @MainActor var currentIndex = 0
+    @MainActor var elapsed: Double = 0
+    @MainActor let viewers = NSHashTable<AnimationLayerView>.weakObjects()
+
+    init?(key: String, decoder: FrameDecoder, pixelWidth: Int, pixelHeight: Int) {
+        guard decoder.frameCount > 0, let canvas = FrameCanvas(width: pixelWidth, height: pixelHeight) else { return nil }
+        self.key = key
+        self.decoder = decoder
+        self.canvas = canvas
+        self.frameCount = decoder.frameCount
+        self.frameDuration = max(decoder.frameDuration, 1.0 / 60)
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        let frameBytes = pixelWidth * pixelHeight * 4
+        self.keepsAllFrames = frameBytes * frameCount <= Self.fullCacheLimit
+        self.estimatedCost = frameBytes * (keepsAllFrames ? frameCount : Self.lookahead + 1)
+        self.queue = DispatchQueue(label: "app.tributary.animation.\(key)", target: Self.workQueue)
+    }
+
+    /// Decodes the first frame synchronously (call off the main thread).
+    func prepareFirstFrame() {
+        if let image = renderFrame(0) { lock.withLock { frames[0] = image } }
+    }
+
+    public func image(at index: Int) -> CGImage? {
+        lock.withLock { frames[index] }
+    }
+
+    public var firstFrame: CGImage? { image(at: 0) }
+
+    /// Asks for the frames after `index` to be ready ahead of time.
+    func prefetch(after index: Int) {
+        let upcoming = (1...Self.lookahead).map { (index + $0) % frameCount }
+        let shouldStart: Bool = lock.withLock {
+            if !keepsAllFrames {
+                let keep = Set(upcoming + [index])
+                frames = frames.filter { keep.contains($0.key) || $0.key == 0 }
+            }
+            for frame in upcoming where frames[frame] == nil { wanted.insert(frame) }
+            guard !isDecoding, !wanted.isEmpty else { return false }
+            isDecoding = true
+            return true
+        }
+        if shouldStart { queue.async { [weak self] in self?.drain() } }
+    }
+
+    private func drain() {
+        while true {
+            // Decode in ascending order: sequential is the fast path for VP9.
+            let next: Int? = lock.withLock {
+                guard let frame = wanted.min() else {
+                    isDecoding = false
+                    return nil
+                }
+                wanted.remove(frame)
+                return frame
+            }
+            guard let next else { return }
+            if let image = renderFrame(next) { lock.withLock { frames[next] = image } }
+        }
+    }
+
+    private func renderFrame(_ index: Int) -> CGImage? {
+        guard decoder.render(frame: index, into: canvas) else { return nil }
+        return canvas.makeImage()
+    }
+
+    /// Moves playback forward; returns the new frame when it changed. Stalls rather than skipping
+    /// when the next frame isn't decoded yet.
+    @MainActor func advance(by delta: Double) -> CGImage? {
+        guard frameCount > 1 else { return nil }
+        elapsed += delta
+        guard elapsed >= frameDuration else { return nil }
+        let next = (currentIndex + 1) % frameCount
+        guard let image = image(at: next) else {
+            elapsed = frameDuration
+            prefetch(after: currentIndex)
+            return nil
+        }
+        elapsed -= frameDuration
+        if elapsed > frameDuration { elapsed = 0 } // don't race to catch up after a hitch
+        currentIndex = next
+        prefetch(after: next)
+        return image
+    }
+
+    @MainActor var currentImage: CGImage? {
+        image(at: currentIndex) ?? firstFrame
+    }
+}

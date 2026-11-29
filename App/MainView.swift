@@ -117,7 +117,8 @@ private struct CommentsScreen: View {
         self.post = post
         self.feed = feed
         _model = State(initialValue: CommentsViewModel(postID: post.id, comments: container.comments,
-                                                         reactions: container.reactions, polls: container.polls))
+                                                         reactions: container.reactions, polls: container.polls,
+                                                         emoji: container.emoji))
     }
 
     var body: some View {

@@ -136,10 +136,11 @@ public struct CommentsView: View {
 
 private struct Composer: View {
     @Bindable var model: CommentsViewModel
-    @FocusState private var focused: Bool
     @State private var isPickingPhotos = false
     @State private var isPickingFiles = false
     @State private var photoSelection: [PhotosPickerItem] = []
+    @State private var isPickingEmoji = false
+    @State private var editor = RichTextEditorController()
 
     var body: some View {
         VStack(spacing: 8) {
@@ -169,16 +170,37 @@ private struct Composer: View {
                     .buttonBorderShape(.circle)
                     .accessibilityLabel("Attach")
 
-                    TextField(model.attachments.isEmpty ? "Comment" : "Add a caption", text: $model.draft, axis: .vertical)
-                        .lineLimit(1...6)
-                        .focused($focused)
-                        .textFieldStyle(.plain)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22, style: .continuous))
-                        #if os(macOS)
-                        .onSubmit(model.send)
-                        #endif
+                    HStack(alignment: .bottom, spacing: 6) {
+                        RichTextEditor(text: $model.draft, controller: editor, onSubmit: model.send)
+                            .overlay(alignment: .topLeading) {
+                                if model.draft.isEmpty {
+                                    Text(model.attachments.isEmpty ? "Comment" : "Add a caption")
+                                        .foregroundStyle(.tertiary)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .accessibilityLabel(model.attachments.isEmpty ? "Comment" : "Caption")
+
+                        Button {
+                            isPickingEmoji = true
+                        } label: {
+                            Image(systemName: "face.smiling")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Custom emoji")
+                        .popover(isPresented: $isPickingEmoji, arrowEdge: .bottom) {
+                            CustomEmojiPicker(model: model) { item in
+                                editor.insertCustomEmoji(id: item.id, fallback: item.sticker.emoji)
+                            }
+                            .presentationCompactAdaptation(.sheet)
+                            .presentationDetents([.medium, .large])
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22, style: .continuous))
 
                     if model.canSend {
                         Button(action: model.send) {
@@ -201,7 +223,7 @@ private struct Composer: View {
         .animation(.snappyBounce, value: model.replyingTo?.id)
         .animation(.snappyBounce, value: model.attachments)
         .sensoryFeedback(.impact(weight: .medium), trigger: model.sentCount)
-        .onChange(of: model.replyingTo?.id) { _, id in if id != nil { focused = true } }
+        .onChange(of: model.replyingTo?.id) { _, id in if id != nil { editor.becomeFirstResponder() } }
         .photosPicker(isPresented: $isPickingPhotos, selection: $photoSelection, maxSelectionCount: 10,
                       matching: .any(of: [.images, .videos]))
         .onChange(of: photoSelection) { _, items in

@@ -27,8 +27,11 @@ You can read posts, react, and read or write comments without opening each chann
   show the right answer and the explanation.
 - **Voice & audio.** Voice messages play inline with a seekable waveform. Telegram's Ogg/Opus is demuxed in-app
   and decoded with Apple's Opus codec. Music files play inline too.
-- **Rich posts.** Formatting (bold, italic, code, links, mentions, spoilers you tap to reveal), custom emoji
-  inline, albums in a justified mosaic, GIFs, animated (Lottie) stickers, files, link previews.
+- **Animated stickers & custom emoji.** Lottie (.tgs) and video (WebM/VP9) stickers, and animated custom emoji
+  inline in text, in reactions and in the composer. One engine decodes each animation once per size into a shared
+  frame cache, and a single display link drives everything visible (see "Animation engine" below).
+- **Rich posts.** Formatting (bold, italic, code, links, mentions, spoilers you tap to reveal), albums in a
+  justified mosaic, GIFs, files, link previews.
 - **Sign-in.** Phone number with code and 2FA password, or QR-code login from another device.
 - **Source picker.** Search, filter by Channels / Groups / Selected, or pick a whole Telegram folder at once.
 - **Adaptive layout.** On iPhone: a stack with a story-style source strip for filtering. On iPad and Mac: a
@@ -43,12 +46,14 @@ Requirements: Xcode 26, iOS 26 / macOS 26 SDKs, [XcodeGen](https://github.com/yo
 
 1. Create an app at [my.telegram.org/apps](https://my.telegram.org/apps) to get an API ID and hash.
 2. Run `cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig` and fill in both values. This file is git-ignored.
-3. Run `xcodegen generate`, then open `Tributary.xcodeproj`.
-4. Choose your signing team, pick the iOS or macOS destination, and run.
+3. Optional but recommended: run `scripts/build-libvpx.sh` once (a few minutes) to build the VP9 decoder for video
+   stickers. Without it the app still builds, and video stickers show their still image.
+4. Run `xcodegen generate`, then open `Tributary.xcodeproj`.
+5. Choose your signing team, pick the iOS or macOS destination, and run.
 
 The first package resolve downloads TDLibFramework (about 300 MB).
 
-Tests for the timeline merger: run `cd Packages/TributaryKit && swift test` on a Mac.
+Tests (timeline merger, WebM demuxer, gzip): run `cd Packages/TributaryKit && swift test` on a Mac.
 
 ## Architecture
 
@@ -64,6 +69,8 @@ Packages/TributaryKit/
   TributaryData               Repositories (protocols + TDLib implementations), DTO → domain mappers,
                               TimelineMerger, peer cache, selection persistence
   TributaryDesignSystem       Palette (Telegram peer colors), metrics, motion, formatting, button styles
+  TributaryAnimation          Animated stickers/emoji: rlottie + libvpx decoders, WebM demuxer, shared frame
+                              cache, one display-link clock, layer-backed views
   TributaryUI                 Shared components: PostCard, MediaMosaic, ReactionBar/Picker, CommentBubble,
                               MediaViewer, RemoteImage (media loading is injected via the environment)
   FeatureAuth / FeatureSources / FeatureFeed / FeatureComments
@@ -75,6 +82,19 @@ The app drops to platform views where SwiftUI falls short:
 - Looping GIFs use an `AVPlayerLayer` hosted in a `UIViewRepresentable` / `NSViewRepresentable`.
 - Inline videos use `AVPlayerViewController` (iOS) or `AVPlayerView` (macOS), because SwiftUI's `VideoPlayer`
   can't hide its controls on demand and has no full-screen or Picture in Picture button.
+- Text containing custom emoji, and the comment composer, use TextKit 2 (`UITextView` / `NSTextView`). Each emoji
+  is an attachment view, so it can animate inline without re-rendering the text.
+
+### Animation engine
+
+- **Decoders.** rlottie (vendored C++ in `Vendor/rlottie`) renders Lottie; it's fast and thread-safe enough for
+  dozens of small emoji. Video stickers are demuxed in Swift and decoded with libvpx (VP9) through a small C shim;
+  the alpha channel is a second VP9 stream that's merged in with Accelerate.
+- **Frame cache.** Each animation is decoded once per pixel size (sizes are bucketed) and shared by every view
+  showing it, so repeated emoji stay in sync. Small animations keep every frame after the first loop; big stickers
+  keep a short look-ahead window that's decoded in the background.
+- **Clock.** One `CADisplayLink` drives all visible animations by swapping layer contents. Nothing runs when no
+  animation is on screen, and power saving shows the first frame.
 
 ## Behavior notes
 
@@ -86,5 +106,6 @@ The app drops to platform views where SwiftUI falls short:
 
 ## Known limitations
 
-- WebM (video) stickers show their still image; AVFoundation can't decode VP9/WebM.
-- Custom emoji inside text are shown as still images (SwiftUI `Text` can't host animation); in reactions they animate.
+- Video stickers need the libvpx XCFramework (`scripts/build-libvpx.sh`); it's a portable C build without SIMD,
+  which is fine because frames are decoded once into the cache.
+- Sending custom emoji requires Telegram Premium (Telegram's rule); the picker explains this to other users.

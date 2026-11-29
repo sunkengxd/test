@@ -77,12 +77,9 @@ public struct PostCard: View {
                 .padding(.top, Metrics.cardPadding)
                 .padding(.bottom, 10)
 
+            // Double-tap to react works on the text only: over media it would delay every single
+            // tap (and swallow taps meant for the video controls).
             content
-                .contentShape(.rect)
-                .onTapGesture(count: 2) {
-                    burstTrigger += 1
-                    actions.quickReact()
-                }
                 .overlay { ReactionBurst(trigger: burstTrigger) }
 
             footer
@@ -198,6 +195,11 @@ public struct PostCard: View {
             StyledTextView(post.text, accent: accent, collapsedLineLimit: style == .feed ? 12 : 6)
                 .font(.body)
                 .padding(.horizontal, Metrics.cardPadding)
+                .contentShape(.rect)
+                .onTapGesture(count: 2) {
+                    burstTrigger += 1
+                    actions.quickReact()
+                }
         }
     }
 

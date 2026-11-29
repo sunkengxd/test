@@ -1,0 +1,4 @@
+module RLottie {
+    header "rlottie_capi.h"
+    export *
+}

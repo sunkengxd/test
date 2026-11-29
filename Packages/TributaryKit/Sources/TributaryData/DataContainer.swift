@@ -11,6 +11,7 @@ public final class DataContainer: Sendable {
     public let reactions: any ReactionsRepository
     public let media: any MediaRepository
     public let polls: any PollsRepository
+    public let emoji: any EmojiRepository
 
     private let selection: SelectionStore
 
@@ -27,6 +28,7 @@ public final class DataContainer: Sendable {
         self.reactions = TDLibReactionsRepository(client: client)
         self.media = TDLibMediaRepository(client: client, customEmoji: CustomEmojiRepository(client: client))
         self.polls = TDLibPollsRepository(client: client)
+        self.emoji = TDLibEmojiRepository(client: client)
     }
 
     /// Forget local, per-account state (call after logging out).

@@ -4,6 +4,9 @@ import TributaryModel
 
 /// Drives one inline video: a muted looping preview while it's on screen (when autoplay is
 /// allowed), and normal playback with sound and controls once the reader taps it.
+///
+/// A single player item is used for both modes, so switching from preview to playback just
+/// unmutes and carries on from the current frame.
 @MainActor
 @Observable
 final class InlineVideoController {
@@ -14,82 +17,105 @@ final class InlineVideoController {
     }
 
     private(set) var mode: Mode = .idle
-    private(set) var player: AVQueuePlayer?
+    private(set) var player: AVPlayer?
+    /// The first frame has rendered; until then the still image stays visible.
     private(set) var isReady = false
 
-    @ObservationIgnored private var looper: AVPlayerLooper?
     @ObservationIgnored private var resourceLoader: TDLibResourceLoader?
-    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
 
     /// Only one video plays with sound at a time.
     private static weak var audible: InlineVideoController?
 
     func startPreview(file: FileRef, mimeType: String, loader: MediaLoader) {
-        guard mode == .idle else {
-            if mode == .preview { player?.play() }
-            return
+        switch mode {
+        case .preview: player?.play()
+        case .playing: break
+        case .idle:
+            AudioSessionCoordinator.prepareForSilentPreviews()
+            prepare(file: file, mimeType: mimeType, loader: loader)
+            player?.isMuted = true
+            player?.play()
+            mode = .preview
         }
-        prepare(file: file, mimeType: mimeType, loader: loader, looping: true)
-        player?.isMuted = true
-        player?.play()
-        mode = .preview
     }
 
     func playWithSound(file: FileRef, mimeType: String, loader: MediaLoader) {
-        if player == nil { prepare(file: file, mimeType: mimeType, loader: loader, looping: false) }
-        looper?.disableLooping()
-        looper = nil
+        if player == nil { prepare(file: file, mimeType: mimeType, loader: loader) }
         if let other = Self.audible, other !== self { other.pause() }
         Self.audible = self
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
+        AudioSessionCoordinator.activateForSound()
         player?.isMuted = false
         player?.play()
         mode = .playing
     }
 
-    /// Scrolled away: previews stop, real playback pauses (keeps its position).
+    /// Scrolled away: previews stop, real playback pauses (keeping its position).
     func leftScreen() {
         switch mode {
         case .preview: stop()
-        case .playing: player?.pause()
+        case .playing: pause()
         case .idle: break
         }
     }
 
     func pause() {
         player?.pause()
+        if Self.audible === self {
+            Self.audible = nil
+            AudioSessionCoordinator.deactivate()
+        }
     }
 
     func stop() {
-        player?.pause()
-        looper?.disableLooping()
-        looper = nil
-        statusObservation = nil
+        pause()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        observations = []
+        player?.replaceCurrentItem(with: nil)
         player = nil
         resourceLoader = nil
         isReady = false
         mode = .idle
     }
 
-    private func prepare(file: FileRef, mimeType: String, loader: MediaLoader, looping: Bool) {
+    private func prepare(file: FileRef, mimeType: String, loader: MediaLoader) {
         let (asset, resourceLoader) = StreamingAsset.make(file: file, mimeType: mimeType, loader: loader)
         self.resourceLoader = resourceLoader
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 4
-        let player = AVQueuePlayer()
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        if looping {
-            looper = AVPlayerLooper(player: player, templateItem: item)
-        } else {
-            player.insert(item, after: nil)
-        }
-        statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            let playing = player.timeControlStatus == .playing
-            Task { @MainActor in if playing { self?.isReady = true } }
+        item.preferredForwardBufferDuration = 3
+        let player = AVPlayer(playerItem: item)
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        player.actionAtItemEnd = .pause
+
+        observations = [
+            player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+                guard player.timeControlStatus == .playing else { return }
+                Task { @MainActor in self?.isReady = true }
+            },
+        ]
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.itemDidEnd() }
         }
         self.player = player
+    }
+
+    private func itemDidEnd() {
+        switch mode {
+        case .preview:
+            // Loop previews in place.
+            player?.seek(to: .zero) { [weak self] _ in Task { @MainActor in self?.player?.play() } }
+        case .playing:
+            // Leave the last frame up with controls; the system replay button takes it from here.
+            if Self.audible === self {
+                Self.audible = nil
+                AudioSessionCoordinator.deactivate()
+            }
+        case .idle:
+            break
+        }
     }
 }

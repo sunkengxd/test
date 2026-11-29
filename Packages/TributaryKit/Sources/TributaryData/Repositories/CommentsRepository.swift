@@ -20,7 +20,7 @@ public protocol CommentsRepository: Sendable {
     func comments(in thread: CommentThread, olderThan: Int64?) async throws -> [Comment]
     func events(in thread: CommentThread) -> AsyncStream<CommentEvent>
     /// Sends text and/or attachments (as an album when there are several). Returns the pending comments.
-    func send(_ text: String, attachments: [OutgoingAttachment], replyingTo replyID: Int64?, in thread: CommentThread) async throws -> [Comment]
+    func send(_ text: StyledText, attachments: [OutgoingAttachment], replyingTo replyID: Int64?, in thread: CommentThread) async throws -> [Comment]
     func markRead(_ comments: [Comment], in thread: CommentThread) async
 }
 
@@ -34,9 +34,22 @@ final class TDLibCommentsRepository: CommentsRepository {
     }
 
     func thread(for post: Post) async throws -> CommentThread {
-        let info = try await td {
-            try await client.api.getMessageThread(chatId: post.id.chatID, messageId: post.anchorMessageID)
+        let api = client.api!
+        // A channel's discussion group is usually a chat the user never opened, so TDLib doesn't
+        // know it yet and rejects its messages ("Receive messages in an unknown chat"). Loading
+        // the channel's full info teaches TDLib about the linked group; then load the chat itself.
+        if let channel = try? await api.getChat(chatId: post.id.chatID),
+           case .chatTypeSupergroup(let supergroup) = channel.type, supergroup.isChannel,
+           let fullInfo = try? await api.getSupergroupFullInfo(supergroupId: supergroup.supergroupId),
+           fullInfo.linkedChatId != 0 {
+            _ = try? await api.getChat(chatId: fullInfo.linkedChatId)
         }
+
+        let info = try await td {
+            try await api.getMessageThread(chatId: post.id.chatID, messageId: post.anchorMessageID)
+        }
+        _ = try await td { try await api.getChat(chatId: info.chatId) }
+
         return CommentThread(
             chatID: info.chatId,
             threadID: info.messageThreadId,
@@ -85,6 +98,9 @@ final class TDLibCommentsRepository: CommentsRepository {
 
         return AsyncStream { continuation in
             let task = Task {
+                // Keep the discussion chat open so TDLib delivers its live updates (new comments,
+                // reactions, edits) while the thread is on screen.
+                _ = try? await client.api.openChat(chatId: thread.chatID)
                 for await update in updates {
                     switch update.value {
                     case .updateNewMessage(let new) where belongs(new.message):
@@ -117,12 +133,15 @@ final class TDLibCommentsRepository: CommentsRepository {
                 }
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { _ in
+                task.cancel()
+                Task { _ = try? await client.api.closeChat(chatId: thread.chatID) }
+            }
         }
     }
 
-    func send(_ text: String, attachments: [OutgoingAttachment], replyingTo replyID: Int64?, in thread: CommentThread) async throws -> [Comment] {
-        let caption = text.isEmpty ? nil : FormattedText(entities: [], text: text)
+    func send(_ text: StyledText, attachments: [OutgoingAttachment], replyingTo replyID: Int64?, in thread: CommentThread) async throws -> [Comment] {
+        let caption = text.isEmpty ? nil : FormattedText(text)
         let replyTo = replyID.map {
             InputMessageReplyTo.inputMessageReplyToMessage(
                 InputMessageReplyToMessage(checklistTaskId: 0, messageId: $0, pollOptionId: "", quote: nil)
@@ -194,5 +213,17 @@ final class TDLibCommentsRepository: CommentsRepository {
         _ = try? await client.api.viewMessages(
             chatId: thread.chatID, forceRead: true, messageIds: comments.map(\.id), source: .messageSourceMessageThreadHistory
         )
+    }
+}
+
+extension FormattedText {
+    /// Outgoing text: plain characters plus custom emoji entities (the only formatting the composer produces).
+    init(_ text: StyledText) {
+        let entities = text.spans.compactMap { span -> TextEntity? in
+            guard case .customEmoji(let id) = span.style else { return nil }
+            return TextEntity(length: span.length, offset: span.offset,
+                              type: .textEntityTypeCustomEmoji(TextEntityTypeCustomEmoji(customEmojiId: TdInt64(id))))
+        }
+        self.init(entities: entities, text: text.string)
     }
 }

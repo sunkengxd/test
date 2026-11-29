@@ -65,6 +65,17 @@ public struct FeedView: View {
 
     private var timeline: some View {
         ScrollView {
+            // The strip is ordinary scroll content, so it moves with the large title, collapses
+            // with it and follows the refresh control. It sits outside the scroll-target layout:
+            // only posts are scroll targets, so the post the reader is on stays pinned even when
+            // they're at the very top and new posts arrive.
+            if showsSourceStrip, model.sources.count > 1 {
+                SourceStrip(sources: model.sources, selection: model.filter) { id in
+                    Task { await model.setFilter(id) }
+                }
+                .padding(.top, 4)
+            }
+
             LazyVStack(spacing: Metrics.feedSpacing) {
                 if model.phase == .loading {
                     ForEach(0..<3, id: \.self) { _ in PostPlaceholder() }
@@ -104,13 +115,6 @@ public struct FeedView: View {
             }
         }
         .refreshable { await model.refresh() }
-        .safeAreaBar(edge: .top) {
-            if showsSourceStrip, model.sources.count > 1 {
-                SourceStrip(sources: model.sources, selection: model.filter) { id in
-                    Task { await model.setFilter(id) }
-                }
-            }
-        }
     }
 
     private func card(for post: Post) -> some View {

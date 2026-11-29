@@ -21,7 +21,10 @@ public final class CommentsViewModel {
     public private(set) var replyingTo: Comment?
     /// Bumped whenever the user sends, so the view can scroll to the bottom.
     public private(set) var sentCount = 0
-    public var draft = ""
+    /// Plain text plus custom emoji, as edited in the composer.
+    public var draft = StyledText.empty
+    public private(set) var emojiSets: [CustomEmojiSet]?
+    public private(set) var isPremium = false
     public private(set) var attachments: [OutgoingAttachment] = []
     public private(set) var isPreparingAttachments = false
     public var banner: DisplayableError?
@@ -29,21 +32,24 @@ public final class CommentsViewModel {
     private let repository: any CommentsRepository
     private let reactions: any ReactionsRepository
     private let polls: any PollsRepository
+    private let emoji: any EmojiRepository
     private var eventsTask: Task<Void, Never>?
     private var availableReactionsCache: [ReactionKind]?
     /// Temporary ids of pending comments the server already confirmed.
     private var confirmedPendingIDs: Set<Int64> = []
 
-    public init(postID: Post.ID, comments: any CommentsRepository, reactions: any ReactionsRepository, polls: any PollsRepository) {
+    public init(postID: Post.ID, comments: any CommentsRepository, reactions: any ReactionsRepository,
+                polls: any PollsRepository, emoji: any EmojiRepository) {
         self.postID = postID
         self.repository = comments
         self.reactions = reactions
         self.polls = polls
+        self.emoji = emoji
     }
 
     var canSend: Bool {
         thread != nil && !isPreparingAttachments
-            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+            && (!draft.isBlank || !attachments.isEmpty)
     }
 
     func load(post: Post) async {
@@ -89,10 +95,10 @@ public final class CommentsViewModel {
 
     func send() {
         guard canSend, let thread else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = draft.trimmed()
         let replyID = replyingTo?.id
         let outgoing = attachments
-        draft = ""
+        draft = .empty
         replyingTo = nil
         attachments = []
         Task {
@@ -106,6 +112,14 @@ public final class CommentsViewModel {
                 banner = .wrap(error)
             }
         }
+    }
+
+    // MARK: Custom emoji
+
+    func loadEmojiSets() async {
+        guard emojiSets == nil else { return }
+        isPremium = await emoji.isPremium()
+        emojiSets = (try? await emoji.customEmojiSets()) ?? []
     }
 
     // MARK: Attachments

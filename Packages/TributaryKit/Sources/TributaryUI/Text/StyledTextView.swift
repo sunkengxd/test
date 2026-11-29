@@ -56,87 +56,50 @@ public extension StyledText {
 }
 
 /// Telegram-formatted text with spoiler reveal and optional "Show more" collapsing.
+///
+/// Plain formatted text renders as SwiftUI `Text`. Text containing custom emoji renders through
+/// TextKit (`RichTextView`) so the emoji can animate inline without re-rendering the text.
 public struct StyledTextView: View {
     private let text: StyledText
     private let collapsedLineLimit: Int?
     private let accent: Color
+    private let foreground: Color?
 
     @State private var revealSpoilers = false
     @State private var isExpanded = false
-    @State private var emojiImages: [Int64: DecodedImage] = [:]
-    @ScaledMetric(relativeTo: .body) private var emojiSize: CGFloat = 20
-    @Environment(\.mediaLoader) private var loader
 
-    public init(_ text: StyledText, accent: Color = .accentColor, collapsedLineLimit: Int? = nil) {
+    public init(_ text: StyledText, accent: Color = .accentColor, foreground: Color? = nil, collapsedLineLimit: Int? = nil) {
         self.text = text
         self.accent = accent
+        self.foreground = foreground
         self.collapsedLineLimit = collapsedLineLimit
-    }
-
-    /// The text with custom emoji spliced in as inline images (falling back to the plain emoji
-    /// characters until they've loaded).
-    private var composedText: Text {
-        let attributed = text.attributed(accent: accent, revealSpoilers: revealSpoilers)
-        guard !emojiImages.isEmpty else { return Text(attributed) }
-
-        let utf16 = text.string.utf16
-        let emojiSpans = text.spans
-            .compactMap { span -> (StyledText.Span, Int64)? in
-                if case .customEmoji(let id) = span.style { (span, id) } else { nil }
-            }
-            .sorted { $0.0.offset < $1.0.offset }
-
-        var result = Text(verbatim: "")
-        var cursor = attributed.startIndex
-        for (span, id) in emojiSpans {
-            guard
-                let image = emojiImages[id],
-                let start = utf16.index(utf16.startIndex, offsetBy: span.offset, limitedBy: utf16.endIndex),
-                let end = utf16.index(start, offsetBy: span.length, limitedBy: utf16.endIndex),
-                let range = Range(start..<end, in: attributed),
-                range.lowerBound >= cursor
-            else { continue }
-            let before = Text(AttributedString(attributed[cursor..<range.lowerBound]))
-            let emoji = Text(Image(decorative: image.cgImage, scale: CGFloat(image.cgImage.width) / emojiSize))
-                .baselineOffset(-emojiSize * 0.2)
-            result = Text("\(result)\(before)\(emoji)")
-            cursor = range.upperBound
-        }
-        let rest = Text(AttributedString(attributed[cursor..<attributed.endIndex]))
-        return Text("\(result)\(rest)")
-    }
-
-    private func loadCustomEmoji() async {
-        let ids = text.customEmojiIDs
-        guard !ids.isEmpty else { return }
-        let stickers = await loader.customEmoji(ids)
-        var images: [Int64: DecodedImage] = [:]
-        for (id, sticker) in stickers {
-            guard let still = sticker.still, let url = await loader.url(for: still, priority: .avatar),
-                  let image = await ImagePipeline.decode(url: url, maxPixelSize: 96) else { continue }
-            images[id] = image
-        }
-        withAnimation(.easeOut(duration: 0.2)) { emojiImages = images }
     }
 
     private var isCollapsible: Bool {
         collapsedLineLimit != nil && (text.string.count > 600 || text.string.filter { $0 == "\n" }.count > 10)
     }
 
+    private var lineLimit: Int? { isCollapsible && !isExpanded ? collapsedLineLimit : nil }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            composedText
-                .lineLimit(isCollapsible && !isExpanded ? collapsedLineLimit : nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .tint(accent)
-                .onTapGesture {
-                    guard text.hasSpoilers, !revealSpoilers else { return }
-                    withAnimation(.gentle) { revealSpoilers = true }
-                }
-                #if os(macOS)
-                .textSelection(.enabled)
-                #endif
-                .task(id: text.customEmojiIDs) { await loadCustomEmoji() }
+            if text.customEmojiIDs.isEmpty {
+                Text(text.attributed(accent: accent, revealSpoilers: revealSpoilers))
+                    .foregroundStyle(foreground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary))
+                    .lineLimit(lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .tint(accent)
+                    .onTapGesture {
+                        guard text.hasSpoilers, !revealSpoilers else { return }
+                        withAnimation(.gentle) { revealSpoilers = true }
+                    }
+                    #if os(macOS)
+                    .textSelection(.enabled)
+                    #endif
+            } else {
+                RichTextView(text: text, accent: accent, foreground: foreground, lineLimit: lineLimit,
+                             revealSpoilers: $revealSpoilers)
+            }
 
             if isCollapsible {
                 Button(isExpanded ? "Show less" : "Show more") {

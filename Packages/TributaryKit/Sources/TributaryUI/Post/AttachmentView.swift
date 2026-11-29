@@ -23,7 +23,7 @@ public struct AttachmentView: View {
         case .voice(let duration, let waveform, let file):
             VoiceRow(duration: duration, waveform: waveform, file: file, accent: accent)
         case .sticker(let sticker):
-            StickerView(sticker: sticker)
+            AnimatedStickerView(sticker: sticker)
                 .frame(width: 160, height: 160)
         case .poll(let poll):
             PollView(poll: poll, accent: accent, onVote: onVote)

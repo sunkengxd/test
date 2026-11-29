@@ -65,6 +65,7 @@ public final class AudioPlaybackController {
     }
 
     public func stop() {
+        if player != nil { AudioSessionCoordinator.deactivate() }
         player?.stop()
         player = nil
         ticker?.invalidate()
@@ -76,10 +77,7 @@ public final class AudioPlaybackController {
     }
 
     private func start(_ url: URL) throws {
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
+        AudioSessionCoordinator.activateForSound(spokenAudio: true)
         let player = try AVAudioPlayer(contentsOf: url)
         let delegate = FinishDelegate { [weak self] in Task { @MainActor in self?.stop() } }
         player.delegate = delegate

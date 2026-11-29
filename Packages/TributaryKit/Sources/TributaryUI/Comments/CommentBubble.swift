@@ -112,7 +112,8 @@ public struct CommentBubble: View {
 
             HStack(alignment: .lastTextBaseline, spacing: 6) {
                 if !comment.text.isEmpty {
-                    StyledTextView(comment.text, accent: isOutgoing ? .white : .accentColor)
+                    StyledTextView(comment.text, accent: isOutgoing ? .white : .accentColor,
+                                   foreground: isOutgoing ? .white : nil)
                         .font(.body)
                 }
                 meta

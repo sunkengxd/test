@@ -165,3 +165,27 @@ public struct LinkCard: Hashable, Sendable {
         self.image = image
     }
 }
+
+/// One of the user's custom emoji packs.
+public struct CustomEmojiSet: Identifiable, Hashable, Sendable {
+    public struct Item: Identifiable, Hashable, Sendable {
+        /// The custom emoji id used in text entities.
+        public var id: Int64
+        public var sticker: StickerMedia
+
+        public init(id: Int64, sticker: StickerMedia) {
+            self.id = id
+            self.sticker = sticker
+        }
+    }
+
+    public var id: Int64
+    public var title: String
+    public var items: [Item]
+
+    public init(id: Int64, title: String, items: [Item]) {
+        self.id = id
+        self.title = title
+        self.items = items
+    }
+}

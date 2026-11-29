@@ -23,7 +23,8 @@ enum StreamingAsset {
 
 final class TDLibResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     static let queue = DispatchQueue(label: "app.tributary.streaming", qos: .userInitiated)
-    private static let chunkSize: Int64 = 512 * 1024
+    // Small chunks so the first frame can render as soon as possible.
+    private static let chunkSize: Int64 = 128 * 1024
 
     private let file: FileRef
     private let contentType: String

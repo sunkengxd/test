@@ -29,12 +29,13 @@ public extension MediaRepository {
 
 final class TDLibMediaRepository: MediaRepository {
     private let client: TelegramClient
-    private let rangeQueue = PerFileQueue()
+    private let streamer: FileStreamer
     private let customEmojiRepository: CustomEmojiRepository
 
     init(client: TelegramClient, customEmoji: CustomEmojiRepository) {
         self.client = client
         self.customEmojiRepository = customEmoji
+        self.streamer = FileStreamer(client: client)
     }
 
     func customEmoji(_ ids: [Int64]) async -> [Int64: StickerMedia] {
@@ -90,32 +91,11 @@ extension TDLibMediaRepository {
         if let path = file.localPath, FileManager.default.fileExists(atPath: path) {
             return try Self.readBytes(path: path, offset: offset, length: length)
         }
-        let api = client.api!
-        // TDLib downloads one range per file at a time, so concurrent player requests are serialized.
-        return try await rangeQueue.run(file.id) {
-            try await td {
-                _ = try await api.downloadFile(
-                    fileId: file.id, limit: length, offset: offset, priority: DownloadPriority.playback.rawValue, synchronous: false)
-                var state = try await api.getFile(fileId: file.id)
-                while true {
-                    try Task.checkCancellation()
-                    let available = try await api.getFileDownloadedPrefixSize(fileId: file.id, offset: offset).size
-                    let remaining = max(state.size, state.expectedSize) - offset
-                    if available >= min(length, remaining) || state.local.isDownloadingCompleted { break }
-                    if !state.local.isDownloadingActive {
-                        // TDLib stopped (e.g. another range was requested in between): ask again.
-                        _ = try await api.downloadFile(
-                            fileId: file.id, limit: length, offset: offset, priority: DownloadPriority.playback.rawValue, synchronous: false)
-                    }
-                    try await Task.sleep(for: .milliseconds(50))
-                    state = try await api.getFile(fileId: file.id)
-                }
-                return try Self.readBytes(path: state.local.path, offset: offset, length: length)
-            }
-        }
+        let path = try await streamer.waitForRange(fileID: file.id, offset: offset, length: length)
+        return try Self.readBytes(path: path, offset: offset, length: length)
     }
 
-    private static func readBytes(path: String, offset: Int64, length: Int64) throws -> Data {
+    static func readBytes(path: String, offset: Int64, length: Int64) throws -> Data {
         let handle = try FileHandle(forReadingFrom: URL(filePath: path))
         defer { try? handle.close() }
         try handle.seek(toOffset: UInt64(offset))
@@ -123,21 +103,48 @@ extension TDLibMediaRepository {
     }
 }
 
-/// Runs operations for the same key one after another.
-private actor PerFileQueue {
-    private var tails: [Int: Task<Void, Never>] = [:]
+/// Keeps one open-ended TDLib download per streamed file running from the playback point, so the
+/// player's sequential range requests are usually already on disk by the time they arrive. The
+/// download only jumps when a request lands outside the window being filled (a seek, or the
+/// index at the end of a non-faststart MP4).
+actor FileStreamer {
+    private let client: TelegramClient
+    /// How far ahead of the download's current position a request may be and still just wait.
+    private let lookahead: Int64 = 2 * 1024 * 1024
 
-    func run<T: Sendable>(_ key: Int, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-        let previous = tails[key]
-        let task = Task<T, Swift.Error> {
-            await previous?.value
-            return try await operation()
+    init(client: TelegramClient) {
+        self.client = client
+    }
+
+    /// Returns the file's local path once `length` bytes at `offset` are on disk.
+    func waitForRange(fileID: Int, offset: Int64, length: Int64) async throws -> String {
+        let api = client.api!
+        var file = try await td { try await api.getFile(fileId: fileID) }
+        let total = max(file.size, file.expectedSize)
+        let needed = total > 0 ? min(length, total - offset) : length
+
+        while true {
+            try Task.checkCancellation()
+            if file.local.isDownloadingCompleted { return file.local.path }
+            let available = try await td { try await api.getFileDownloadedPrefixSize(fileId: fileID, offset: offset) }.size
+            if available >= needed, !file.local.path.isEmpty { return file.local.path }
+
+            if needsNewWindow(offset: offset, file: file) {
+                file = try await td {
+                    try await api.downloadFile(fileId: fileID, limit: 0, offset: offset,
+                                               priority: DownloadPriority.playback.rawValue, synchronous: false)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(30))
+            file = try await td { try await api.getFile(fileId: fileID) }
         }
-        tails[key] = Task { _ = try? await task.value }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+    }
+
+    /// True when the running download (if any) won't reach `offset` soon.
+    private func needsNewWindow(offset: Int64, file: TDLibKit.File) -> Bool {
+        guard file.local.isDownloadingActive else { return true }
+        let start = file.local.downloadOffset
+        let frontier = start + file.local.downloadedPrefixSize
+        return offset < start || offset > frontier + lookahead
     }
 }

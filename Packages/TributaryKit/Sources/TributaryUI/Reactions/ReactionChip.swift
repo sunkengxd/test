@@ -58,7 +58,7 @@ public struct ReactionGlyph: View {
     public var body: some View {
         Group {
             if let sticker {
-                StickerView(sticker: sticker)
+                AnimatedStickerView(sticker: sticker)
             } else {
                 Text(kind.glyph).font(.system(size: size * 0.85))
             }
