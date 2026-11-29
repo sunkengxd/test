@@ -24,6 +24,12 @@ public enum ImagePipeline {
         cache.object(forKey: key as NSString)
     }
 
+    public static func store(_ image: CGImage, forKey key: String) -> DecodedImage {
+        let decoded = DecodedImage(image)
+        cache.setObject(decoded, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+        return decoded
+    }
+
     public static func cached(url: URL, maxPixelSize: CGFloat) -> DecodedImage? {
         cached("\(url.path)#\(Int(maxPixelSize))")
     }

@@ -37,6 +37,7 @@ struct ReactionChip: View {
     @Environment(\.mediaLoader) private var loader
     @Environment(\.playbackPolicy) private var policy
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animations: ReactionAnimations?
     /// Set while the activate/effect animations play (already decoded when set).
     @State private var celebration: PreparedCelebration?
@@ -139,6 +140,8 @@ struct ReactionChip: View {
     /// never a blank chip: the icon only steps aside once the animation is decoded and ready.
     private func celebrate() {
         guard !isStarting, celebration == nil else { return }
+        // Reduce Motion: the colour and count transitions are acknowledgement enough.
+        if reduceMotion { return }
         guard policy.canAnimateStickers else { pop += 1; return }
         isStarting = true
         let kind = reaction.kind
@@ -230,15 +233,25 @@ struct ReactionCelebration: View {
     }
 }
 
-/// A reaction's icon: Telegram's static reaction artwork, a (possibly animated) custom emoji, or
-/// the Star for paid reactions.
+/// A reaction's icon.
+///
+/// Emoji reactions show the last frame of Telegram's appear animation, rendered from the animation
+/// itself, which is exactly where the picker's animation stops and what the chip's activate
+/// animation hands back to, so nothing visibly swaps. Telegram's static image is used only when
+/// animations are off (Reduce Motion, power saving). Custom emoji play their own animation.
 public struct ReactionGlyph: View {
     let kind: ReactionKind
     let size: CGFloat
     let animations: ReactionAnimations?
 
     @Environment(\.mediaLoader) private var loader
+    @Environment(\.playbackPolicy) private var policy
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @State private var loaded: ReactionAnimations?
+    @State private var didLoad = false
+    @State private var endFrame: DecodedImage?
+    @State private var endFrameFailed = false
 
     public init(kind: ReactionKind, size: CGFloat, animations: ReactionAnimations? = nil) {
         self.kind = kind
@@ -246,21 +259,40 @@ public struct ReactionGlyph: View {
         self.animations = animations
     }
 
+    private var assets: ReactionAnimations? { animations ?? loaded }
+    private var animates: Bool { policy.animatesReactions(reduceMotion: reduceMotion) }
+    private var usesEndFrame: Bool {
+        if case .emoji = kind { return animates && !endFrameFailed && assets?.appear != nil }
+        return false
+    }
+
     public var body: some View {
-        Group {
-            if let icon = (animations ?? loaded)?.staticIcon {
+        ZStack {
+            if usesEndFrame {
+                if let endFrame {
+                    endFrame.image.resizable().scaledToFit()
+                        .transition(.opacity)
+                }
+            } else if let icon = assets?.staticIcon {
                 AnimatedStickerView(sticker: icon)
-            } else {
-                // Emoji glyphs are wider than their point size: never squeeze them into the frame.
+            } else if didLoad || kind == .paid {
+                // No Telegram artwork: the emoji itself, never squeezed (glyphs are wider than their size).
                 Text(kind.glyph)
                     .font(.system(size: size * 0.8))
                     .fixedSize()
             }
         }
         .frame(width: size, height: size)
+        .animation(.easeOut(duration: 0.15), value: endFrame == nil)
         .task(id: kind) {
-            guard animations == nil else { return }
-            loaded = await loader.reactionAnimations(kind)
+            if animations == nil { loaded = await loader.reactionAnimations(kind) }
+            didLoad = true
+        }
+        .task(id: usesEndFrame) {
+            guard usesEndFrame, endFrame == nil, let appear = assets?.appear else { return }
+            let pixels = StickerAnimationLoader.pixelSize(for: size, scale: displayScale)
+            let frame = await StickerAnimationLoader.lastFrame(of: appear, pixels: pixels, loader: loader)
+            if let frame { endFrame = frame } else if !Task.isCancelled { endFrameFailed = true }
         }
     }
 }

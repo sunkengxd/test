@@ -84,4 +84,6 @@ public extension Optional where Wrapped == PlaybackPolicy {
     @MainActor var canAutoplayGIFs: Bool { self?.canAutoplayGIFs ?? true }
     @MainActor var canAnimateStickers: Bool { self?.canAnimateStickers ?? true }
     @MainActor var videosMuted: Bool { self?.videosMuted ?? true }
+    /// Reaction and sticker animations: off in power saving and under the system's Reduce Motion.
+    @MainActor func animatesReactions(reduceMotion: Bool) -> Bool { canAnimateStickers && !reduceMotion }
 }

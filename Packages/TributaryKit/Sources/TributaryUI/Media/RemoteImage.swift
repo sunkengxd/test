@@ -13,14 +13,17 @@ public struct RemoteImage: View {
     private let priority: MediaLoader.Priority
     private let maxPixelSize: CGFloat
     private let contentMode: ContentMode
+    /// Stickers and reaction icons have no frame to fill: they show nothing until loaded.
+    private let showsPlaceholder: Bool
 
     @Environment(\.mediaLoader) private var loader
     @State private var image: DecodedImage?
 
     public init(
         file: FileRef?, preview: Data?, priority: MediaLoader.Priority = .preview,
-        maxPixelSize: CGFloat = 1400, contentMode: ContentMode = .fill
+        maxPixelSize: CGFloat = 1400, contentMode: ContentMode = .fill, showsPlaceholder: Bool = true
     ) {
+        self.showsPlaceholder = showsPlaceholder
         self.file = file
         self.preview = preview
         self.priority = priority
@@ -45,7 +48,7 @@ public struct RemoteImage: View {
                                 .resizable()
                                 .aspectRatio(contentMode: contentMode)
                                 .blur(radius: 14, opaque: true)
-                        } else {
+                        } else if showsPlaceholder {
                             Rectangle().fill(.quaternary).shimmering()
                         }
                     }

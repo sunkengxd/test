@@ -61,6 +61,31 @@ enum StickerAnimationLoader {
     }
 }
 
+extension StickerAnimationLoader {
+    /// The last frame of an animation as a still image, rendered from the animation itself (so a
+    /// reaction icon looks exactly like the end of its animation, with no visible swap).
+    static func lastFrame(of sticker: StickerMedia, pixels: Int, loader: MediaLoader) async -> DecodedImage? {
+        let file: FileRef
+        let isLottie: Bool
+        switch sticker.animation {
+        case .lottie(let lottie): file = lottie; isLottie = true
+        case .video(let video): file = video; isLottie = false
+        case nil: return nil
+        }
+        let key = "last-frame-\(file.cacheKey)@\(pixels)"
+        if let cached = ImagePipeline.cached(key) { return cached }
+        guard let url = await loader.url(for: file, priority: .preview) else { return nil }
+        let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            let decoder = isLottie ? AnimationDecoders.lottie(tgsAt: url, cacheKey: "tgs-\(file.cacheKey)")
+                                   : AnimationDecoders.webm(at: url)
+            guard let decoder, let canvas = FrameCanvas(width: pixels, height: pixels),
+                  decoder.render(frame: decoder.frameCount - 1, into: canvas) else { return nil }
+            return canvas.makeImage()
+        }.value
+        return image.map { ImagePipeline.store($0, forKey: key) }
+    }
+}
+
 /// Plays an animation that's already loaded and decoded (see `StickerAnimationLoader.prepareOneShot`).
 struct PreparedOneShotView: View {
     let animation: SharedAnimation
@@ -135,7 +160,8 @@ public struct AnimatedStickerView: View {
             if animation == nil {
                 if let still = sticker.still {
                     RemoteImage(file: still, preview: nil, priority: .preview,
-                                maxPixelSize: CGFloat(max(pixels, 64)), contentMode: .fit)
+                                maxPixelSize: CGFloat(max(pixels, 64)), contentMode: .fit,
+                                showsPlaceholder: false)
                 } else {
                     Text(sticker.emoji).font(.system(size: max(side * 0.8, 8))).minimumScaleFactor(0.1)
                 }

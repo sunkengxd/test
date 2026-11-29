@@ -58,39 +58,50 @@ public struct ReactionPicker: View {
     }
 }
 
-/// A reaction in the picker: shows the static icon right away, and plays Telegram's appear
-/// animation (staggered across the grid) only once it's decoded, so icons never blank out while
-/// dozens of animation files download.
+/// A reaction in the picker. With animations on, it plays Telegram's appear animation (staggered
+/// across the grid) and stays on its last frame: the cell fades in once the animation is ready,
+/// and never swaps to a separate static image. With animations off it shows the static icon.
 private struct PickerReaction: View {
     let kind: ReactionKind
     let delay: Double
 
     @Environment(\.mediaLoader) private var loader
     @Environment(\.playbackPolicy) private var policy
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @State private var animations: ReactionAnimations?
     @State private var appear: SharedAnimation?
+    @State private var usesStaticIcon = false
+
+    private var animates: Bool { policy.animatesReactions(reduceMotion: reduceMotion) }
 
     var body: some View {
         ZStack {
-            ReactionGlyph(kind: kind, size: 30, animations: animations)
-                .opacity(appear == nil ? 1 : 0)
-            if let appear {
-                PreparedOneShotView(animation: appear) {
-                    withAnimation(.easeOut(duration: 0.12)) { self.appear = nil }
-                }
-                .frame(width: 30, height: 30)
+            if usesStaticIcon || !animates {
+                ReactionGlyph(kind: kind, size: 30, animations: animations)
+            } else if let appear {
+                // Holds its last frame when done.
+                PreparedOneShotView(animation: appear, onFinished: {})
+                    .transition(.opacity)
             }
         }
+        .frame(width: 30, height: 30)
+        .animation(.easeOut(duration: 0.15), value: appear == nil)
         // Loaded once per cell; redraws don't restart it.
         .task(id: kind) {
-            guard animations == nil else { return }
-            let loaded = await loader.reactionAnimations(kind)
-            animations = loaded
-            guard let sticker = loaded?.appear, policy.canAnimateStickers else { return }
+            guard appear == nil else { return }
+            animations = await loader.reactionAnimations(kind)
+            guard animates, case .emoji = kind, let sticker = animations?.appear else {
+                usesStaticIcon = true
+                return
+            }
             try? await Task.sleep(for: .seconds(delay))
-            appear = await StickerAnimationLoader.prepareOneShot(for: sticker, points: 30, scale: displayScale,
-                                                                 loader: loader, timeout: .seconds(1.5))
+            let pixels = StickerAnimationLoader.pixelSize(for: 30, scale: displayScale)
+            if let loaded = await StickerAnimationLoader.oneShot(for: sticker, pixels: pixels, loader: loader) {
+                appear = loaded
+            } else if !Task.isCancelled {
+                usesStaticIcon = true
+            }
         }
     }
 }

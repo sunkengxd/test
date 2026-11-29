@@ -2,6 +2,11 @@ import Foundation
 @preconcurrency import TDLibKit
 import TributaryModel
 import TributaryTelegram
+import os
+
+private enum CommentsLog {
+    static let logger = Logger(subsystem: "app.tributary", category: "Comments")
+}
 
 public enum CommentEvent: Sendable {
     case inserted(Comment)
@@ -49,8 +54,12 @@ final class TDLibCommentsRepository: CommentsRepository {
             try await ensureChatExists(fullInfo.linkedChatId)
         }
 
-        let info = try await td {
-            try await api.getMessageThread(chatId: post.id.chatID, messageId: post.anchorMessageID)
+        let info: MessageThreadInfo
+        do {
+            info = try await api.getMessageThread(chatId: post.id.chatID, messageId: post.anchorMessageID)
+        } catch {
+            CommentsLog.logger.error("getMessageThread(chat \(post.id.chatID), message \(post.anchorMessageID)) failed: \(String(describing: error), privacy: .public)")
+            throw DisplayableError.from(error)
         }
         try await ensureChatExists(info.chatId)
 
@@ -82,11 +91,18 @@ final class TDLibCommentsRepository: CommentsRepository {
         var cursor = olderThan ?? 0
         // TDLib may return very few messages from its local cache on the first call; keep going a bit.
         for _ in 0..<4 {
-            let page = try await td {
-                try await client.api.getMessageThreadHistory(
-                    chatId: thread.postChatID, fromMessageId: cursor, limit: 50,
-                    messageId: thread.postMessageID, offset: 0
+            // Ask where the thread lives: the discussion chat and its root message. Asking through the
+            // channel post makes TDLib fetch the messages from the discussion group and then check them
+            // against the channel, which fails with "Receive messages in an unexpected chat".
+            let page: Messages
+            do {
+                page = try await client.api.getMessageThreadHistory(
+                    chatId: thread.chatID, fromMessageId: cursor, limit: 50,
+                    messageId: thread.threadID, offset: 0
                 )
+            } catch {
+                CommentsLog.logger.error("getMessageThreadHistory(chat \(thread.chatID), thread \(thread.threadID)) failed: \(String(describing: error), privacy: .public)")
+                throw DisplayableError.from(error)
             }
             let messages = (page.messages ?? []).filter { $0.id != thread.threadID && !collected.map(\.id).contains($0.id) }
             guard let oldest = messages.last else { break }
