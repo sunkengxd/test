@@ -1,5 +1,6 @@
 import Foundation
 @preconcurrency import TDLibKit
+// TDLibKit declares its own `Date` (TDLib's day/month/year type), so Foundation's is spelled out here.
 import TributaryModel
 import TributaryTelegram
 
@@ -197,7 +198,7 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
 
     /// Newest first from the present, or from the last message at/before `date` (inclusive; the
     /// store folds duplicates).
-    private func makeOlderMerger(_ sources: Set<Source.ID>, startingAt date: Date?) -> TimelineMerger<MessageEntry> {
+    private func makeOlderMerger(_ sources: Set<Source.ID>, startingAt date: Foundation.Date?) -> TimelineMerger<MessageEntry> {
         let client = self.client
         let pageSize = 30
         let pivots = PivotCache(client: client, date: date)
@@ -221,7 +222,7 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
     }
 
     /// Oldest first, from just after `date` up to the present.
-    private func makeNewerMerger(_ sources: Set<Source.ID>, after date: Date) -> TimelineMerger<MessageEntry> {
+    private func makeNewerMerger(_ sources: Set<Source.ID>, after date: Foundation.Date) -> TimelineMerger<MessageEntry> {
         let client = self.client
         let pageSize = 30
         let pivots = PivotCache(client: client, date: date)
@@ -421,7 +422,7 @@ private actor PivotCache {
     private let date: Int?
     private var resolved: [Int64: TDValue<Message>?] = [:]
 
-    init(client: TelegramClient, date: Date?) {
+    init(client: TelegramClient, date: Foundation.Date?) {
         self.client = client
         self.date = date.map { Int($0.timeIntervalSince1970) }
     }

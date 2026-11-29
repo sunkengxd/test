@@ -1,5 +1,6 @@
 import Foundation
 @preconcurrency import TDLibKit
+// TDLibKit declares its own `Date` (TDLib's day/month/year type), so Foundation's is spelled out here.
 import TributaryModel
 
 extension ReactionKind {
@@ -66,8 +67,8 @@ struct MessageMapper: Sendable {
             source: source,
             messageIDs: [message.id],
             anchorMessageID: message.id,
-            date: Date(timeIntervalSince1970: TimeInterval(message.date)),
-            editDate: message.editDate > 0 ? Date(timeIntervalSince1970: TimeInterval(message.editDate)) : nil,
+            date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
+            editDate: message.editDate > 0 ? Foundation.Date(timeIntervalSince1970: TimeInterval(message.editDate)) : nil,
             author: author,
             signature: message.authorSignature.isEmpty ? nil : message.authorSignature,
             forwardedFrom: forwardedFrom,
@@ -105,8 +106,8 @@ struct MessageMapper: Sendable {
             id: message.id,
             chatID: message.chatId,
             author: await peers.peer(for: message.senderId),
-            date: Date(timeIntervalSince1970: TimeInterval(message.date)),
-            editDate: message.editDate > 0 ? Date(timeIntervalSince1970: TimeInterval(message.editDate)) : nil,
+            date: Foundation.Date(timeIntervalSince1970: TimeInterval(message.date)),
+            editDate: message.editDate > 0 ? Foundation.Date(timeIntervalSince1970: TimeInterval(message.editDate)) : nil,
             text: message.content.formattedText.map(StyledText.init) ?? .empty,
             media: content.media,
             attachments: content.attachments.filter { if case .link = $0 { false } else { true } },
