@@ -39,49 +39,72 @@ struct ReactionChip: View {
     @State private var animations: ReactionAnimations?
     /// Non-nil while the activate/effect animation plays.
     @State private var celebration: UUID?
-    @State private var fallbackBounce = 0
-    /// Set synchronously when a celebration starts, so one reaction never plays twice.
-    @State private var isStartingCelebration = false
+    /// The static icon steps aside while the activate animation plays in its place.
+    @State private var iconHidden = false
+    @State private var pop = 0
+    @State private var isStarting = false
 
     private var glyphSize: CGFloat { compact ? 17 : 20 }
 
     var body: some View {
         Button {
-            // A tap on the chip itself: start right away, without waiting for the data round trip.
-            if !reaction.isChosen, reaction.kind != .paid { startCelebration() }
+            // A tap on the chip itself: react right away, without waiting for the data round trip.
+            if !reaction.isChosen, reaction.kind != .paid { celebrate() }
             action()
         } label: {
             HStack(spacing: 4) {
                 ReactionGlyph(kind: reaction.kind, size: glyphSize, animations: animations)
-                    .opacity(celebration == nil ? 1 : 0)
-                    .overlay {
-                        if let celebration, let animations {
-                            ReactionCelebration(animations: animations, size: glyphSize) {
-                                if self.celebration == celebration { self.celebration = nil }
-                            }
-                            .id(celebration)
+                    .scaleEffect(iconHidden ? 0.3 : 1)
+                    .opacity(iconHidden ? 0 : 1)
+                    .keyframeAnimator(initialValue: PopValues(), trigger: pop) { content, value in
+                        content.scaleEffect(value.scale).rotationEffect(.degrees(value.rotation))
+                    } keyframes: { _ in
+                        KeyframeTrack(\.scale) {
+                            SpringKeyframe(1.45, duration: 0.14, spring: .snappy)
+                            SpringKeyframe(0.88, duration: 0.14)
+                            SpringKeyframe(1.08, duration: 0.12)
+                            SpringKeyframe(1.0, duration: 0.18)
+                        }
+                        KeyframeTrack(\.rotation) {
+                            CubicKeyframe(-14, duration: 0.12)
+                            CubicKeyframe(9, duration: 0.14)
+                            CubicKeyframe(-3, duration: 0.12)
+                            CubicKeyframe(0, duration: 0.14)
                         }
                     }
-                    .keyframeAnimator(initialValue: 1.0, trigger: fallbackBounce) { content, scale in
-                        content.scaleEffect(scale)
-                    } keyframes: { _ in
-                        KeyframeTrack {
-                            SpringKeyframe(1.4, duration: 0.16)
-                            SpringKeyframe(0.9, duration: 0.14)
-                            SpringKeyframe(1.0, duration: 0.2)
+                    .overlay {
+                        if let celebration, let animations {
+                            ReactionCelebration(animations: animations, size: glyphSize, onActivateFinished: {
+                                // Telegram's activate animation ends by shrinking away: the icon springs back
+                                // into the chip as it does, while the effect plays out.
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) { iconHidden = false }
+                            }, onFinished: {
+                                if self.celebration == celebration { self.celebration = nil }
+                                if iconHidden { withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) { iconHidden = false } }
+                            })
+                            .id(celebration)
                         }
                     }
                 Text(CountFormat.compact(reaction.count))
                     .font((compact ? Font.caption : .subheadline).weight(.semibold))
                     .monospacedDigit()
+                    .foregroundStyle(reaction.isChosen ? accent : .primary)
                     .contentTransition(.numericText(value: Double(reaction.count)))
+                    // Counts change through the store, outside any `withAnimation`: animate them here.
+                    .animation(.snappy(duration: 0.3), value: reaction.count)
+                    .animation(.easeInOut(duration: 0.25), value: reaction.isChosen)
             }
             .padding(.horizontal, compact ? 8 : 10)
             .frame(height: compact ? 26 : 30)
-            .foregroundStyle(reaction.isChosen ? accent : .primary)
-            .background(reaction.isChosen ? accent.opacity(0.16) : Color.secondary.opacity(0.1), in: .capsule)
+            .background {
+                Capsule()
+                    .fill(reaction.isChosen ? accent.opacity(0.16) : Color.secondary.opacity(0.1))
+                    .animation(.easeInOut(duration: 0.25), value: reaction.isChosen)
+            }
             .overlay {
-                Capsule().strokeBorder(accent, lineWidth: reaction.isChosen ? 1.5 : 0)
+                Capsule()
+                    .strokeBorder(accent.opacity(reaction.isChosen ? 1 : 0), lineWidth: 1.5)
+                    .animation(.easeInOut(duration: 0.25), value: reaction.isChosen)
             }
             .contentShape(.capsule)
         }
@@ -101,45 +124,57 @@ struct ReactionChip: View {
         .accessibilityAddTraits(reaction.isChosen ? .isSelected : [])
     }
 
-    private func celebrateIfExpected() {
-        guard let celebrationKey, ReactionCelebrations.shared.take(reaction.kind, for: celebrationKey) else { return }
-        startCelebration()
+    private struct PopValues {
+        var scale: CGFloat = 1
+        var rotation: Double = 0
     }
 
-    /// Plays Telegram's activate + effect animation, waiting for the assets if they're still loading
-    /// (a chip added by the picker or a double-tap appears before its assets arrive).
-    private func startCelebration() {
-        guard !isStartingCelebration, celebration == nil else { return }
-        isStartingCelebration = true
+    private func celebrateIfExpected() {
+        guard let celebrationKey, ReactionCelebrations.shared.take(reaction.kind, for: celebrationKey) else { return }
+        celebrate()
+    }
+
+    /// Telegram's animation when the reaction has one; a springy pop otherwise. Never nothing.
+    private func celebrate() {
+        guard !isStarting, celebration == nil else { return }
+        guard policy.canAnimateStickers else { pop += 1; return }
+        if let animations {
+            play(animations)
+            return
+        }
+        // Chips added by the picker or a double-tap appear before their assets have loaded: give
+        // them a moment, then fall back to the pop rather than leave the reaction unacknowledged.
+        isStarting = true
         let kind = reaction.kind
         Task {
-            defer { isStartingCelebration = false }
-            let assets: ReactionAnimations?
-            if let animations {
-                assets = animations
-            } else {
-                assets = await loader.reactionAnimations(kind)
+            defer { isStarting = false }
+            let loaded = await withTaskGroup(of: ReactionAnimations?.self) { group -> ReactionAnimations? in
+                group.addTask { await loader.reactionAnimations(kind) }
+                group.addTask { try? await Task.sleep(for: .milliseconds(600)); return nil }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
             }
-            animations = assets
-            guard policy.canAnimateStickers else {
-                fallbackBounce += 1
-                return
-            }
-            guard let assets, assets.activate != nil || assets.effect != nil else {
-                AnimationLog.logger.notice("No reaction animations for \(kind.glyph, privacy: .public); bouncing instead")
-                fallbackBounce += 1
-                return
-            }
-            celebration = UUID()
+            if let loaded { animations = loaded; play(loaded) } else { pop += 1 }
         }
+    }
+
+    private func play(_ animations: ReactionAnimations) {
+        guard animations.activate != nil || animations.effect != nil else {
+            pop += 1
+            return
+        }
+        if animations.activate != nil { iconHidden = true } else { pop += 1 }
+        celebration = UUID()
     }
 }
 
 /// Telegram's reaction moment: the activate animation plays over the icon while the effect
-/// animation bursts around it, then the static icon returns.
+/// animation bursts around it.
 struct ReactionCelebration: View {
     let animations: ReactionAnimations
     let size: CGFloat
+    let onActivateFinished: () -> Void
     let onFinished: () -> Void
 
     @State private var effectDone = false
@@ -152,8 +187,13 @@ struct ReactionCelebration: View {
                     .frame(width: size * 5, height: size * 5)
             }
             if let activate = animations.activate, !activateDone {
-                OneShotStickerView(sticker: activate) { activateDone = true; finishIfDone() }
-                    .frame(width: size * 1.8, height: size * 1.8)
+                OneShotStickerView(sticker: activate) {
+                    withAnimation(.easeOut(duration: 0.15)) { activateDone = true }
+                    onActivateFinished()
+                    finishIfDone()
+                }
+                .frame(width: size * 1.8, height: size * 1.8)
+                .transition(.opacity)
             }
         }
         .allowsHitTesting(false)
@@ -275,6 +315,8 @@ public struct ReactionBar: View {
                 .presentationCompactAdaptation(.popover)
             }
         }
+        // Chips are added and removed through the store too: animate their arrival and departure.
+        .animation(.snappyBounce, value: reactions.map(\.kind))
         .confirmationDialog("Send a Star?", isPresented: $isConfirmingStar, titleVisibility: .visible) {
             Button("Send ⭐️ 1 Star") {
                 withAnimation(.snappyBounce) { onToggle(.paid) }

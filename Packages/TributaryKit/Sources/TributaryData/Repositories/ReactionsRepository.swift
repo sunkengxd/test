@@ -41,9 +41,9 @@ final class TDLibReactionsRepository: ReactionsRepository {
             }
             animations = ReactionAnimations(
                 staticIcon: StickerMedia(reaction.staticIcon),
-                appear: StickerMedia(reaction.appearAnimation),
-                activate: StickerMedia(reaction.activateAnimation),
-                effect: StickerMedia(reaction.effectAnimation)
+                appear: Self.playable(StickerMedia(reaction.appearAnimation), role: "appear", of: kind),
+                activate: Self.playable(StickerMedia(reaction.activateAnimation), role: "activate", of: kind),
+                effect: Self.playable(StickerMedia(reaction.effectAnimation), role: "effect", of: kind)
             )
         case .custom(let id, _):
             // Custom emoji play themselves, with one of Telegram's generic reaction effects.
@@ -51,7 +51,10 @@ final class TDLibReactionsRepository: ReactionsRepository {
             let effects = await cache.customEffects {
                 ((try? await self.client.api.getCustomEmojiReactionAnimations())?.stickers ?? []).map(StickerMedia.init)
             }
-            animations = ReactionAnimations(staticIcon: sticker, appear: sticker, activate: sticker, effect: effects.randomElement())
+            // A static custom emoji has nothing to play itself; it still gets the generic effect.
+            let own = Self.playable(sticker, role: "activate", of: kind)
+            animations = ReactionAnimations(staticIcon: sticker, appear: own, activate: own,
+                                            effect: effects.compactMap { Self.playable($0, role: "effect", of: kind) }.randomElement())
         case .paid:
             animations = nil
         }
@@ -67,6 +70,14 @@ final class TDLibReactionsRepository: ReactionsRepository {
         return (available.topReactions + available.recentReactions + available.popularReactions)
             .map { ReactionKind($0.type) }
             .filter { $0 != .paid && seen.insert($0).inserted }
+    }
+
+    /// Only animated stickers can be played; a still image in an animation slot would leave the
+    /// chip hiding its icon with nothing to show.
+    private static func playable(_ sticker: StickerMedia, role: String, of kind: ReactionKind) -> StickerMedia? {
+        guard sticker.animation == nil else { return sticker }
+        AnimationLog.logger.notice("Reaction \(kind.glyph, privacy: .public): \(role, privacy: .public) is a still image, skipping it")
+        return nil
     }
 
     func toggle(_ kind: ReactionKind, isChosen: Bool, chatID: Int64, messageID: Int64) async throws {
