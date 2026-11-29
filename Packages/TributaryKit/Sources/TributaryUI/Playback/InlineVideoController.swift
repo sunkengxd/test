@@ -24,6 +24,21 @@ final class InlineVideoController {
     /// Full screen or Picture in Picture.
     private(set) var isPresentedExternally = false
 
+    // Playback state for the inline controls (updated while playing with controls).
+    private(set) var isPlaying = false
+    /// Waiting for data (streaming from Telegram).
+    private(set) var isBuffering = false
+    private(set) var currentTime: Double = 0
+    private(set) var duration: Double = 0
+    private(set) var didReachEnd = false
+    private(set) var isMuted = true
+
+    #if os(iOS)
+    /// Full screen and Picture in Picture; owned here so they outlive the tile.
+    @ObservationIgnored let external = ExternalPlayback()
+    #endif
+    @ObservationIgnored private var timeObserver: Any?
+
     /// Called when the user changes mute through the system controls.
     @ObservationIgnored var onMuteChanged: ((Bool) -> Void)?
 
@@ -38,6 +53,12 @@ final class InlineVideoController {
     private static var retained: [ObjectIdentifier: InlineVideoController] = [:]
     /// Only one video plays with sound at a time.
     private static weak var audible: InlineVideoController?
+
+    init() {
+        #if os(iOS)
+        external.onPresentationChange = { [weak self] presented in self?.setPresentedExternally(presented) }
+        #endif
+    }
 
     func startPreview(file: FileRef, mimeType: String, loader: MediaLoader, muted: Bool) {
         switch mode {
@@ -60,12 +81,70 @@ final class InlineVideoController {
         setMuted(false)
         player?.play()
         mode = .playing
+        startTimeUpdates()
+    }
+
+    // MARK: Inline controls
+
+    func togglePlayPause() {
+        guard let player else { return }
+        if didReachEnd {
+            didReachEnd = false
+            player.seek(to: .zero)
+            resume()
+        } else if player.timeControlStatus == .paused {
+            resume()
+        } else {
+            pause()
+        }
+    }
+
+    /// Mute from the inline controls; it's the shared preference too.
+    func toggleMuted() {
+        guard let player else { return }
+        let muted = !player.isMuted
+        setMuted(muted)
+        onMuteChanged?(muted)
+    }
+
+    func seek(toFraction fraction: Double) {
+        guard let player, duration > 0 else { return }
+        let target = CMTime(seconds: duration * min(max(fraction, 0), 1), preferredTimescale: 600)
+        currentTime = target.seconds
+        didReachEnd = false
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func resume() {
+        guard let player else { return }
+        // Playing with sound takes the audio over from any other video.
+        setMuted(player.isMuted)
+        player.play()
+    }
+
+    private func startTimeUpdates() {
+        guard let player, timeObserver == nil else { return }
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self, let item = self.player?.currentItem else { return }
+                let seconds = time.seconds
+                if seconds.isFinite, abs(seconds - self.currentTime) > 0.05 { self.currentTime = seconds }
+                let total = item.duration.seconds
+                if total.isFinite, total > 0, total != self.duration { self.duration = total }
+            }
+        }
+    }
+
+    private func stopTimeUpdates() {
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        timeObserver = nil
     }
 
     func setMuted(_ muted: Bool) {
         guard let player else { return }
         programmaticMute = muted
         player.isMuted = muted
+        isMuted = muted
         if muted {
             if Self.audible === self { Self.audible = nil; AudioSessionCoordinator.deactivate() }
         } else {
@@ -97,7 +176,13 @@ final class InlineVideoController {
         if Self.audible === self { Self.audible = nil; AudioSessionCoordinator.deactivate() }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        stopTimeUpdates()
         observations = []
+        isPlaying = false
+        isBuffering = false
+        currentTime = 0
+        duration = 0
+        didReachEnd = false
         player?.replaceCurrentItem(with: nil)
         player = nil
         resourceLoader = nil
@@ -112,6 +197,7 @@ final class InlineVideoController {
         if presented {
             Self.retained[id] = self
             mode = .playing
+            startTimeUpdates()
         } else {
             Self.retained[id] = nil
         }
@@ -129,10 +215,22 @@ final class InlineVideoController {
 
         observations = [
             // The system controls' mute button changes the shared preference too.
+            player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+                let status = player.timeControlStatus
+                Task { @MainActor in
+                    guard let self else { return }
+                    let playing = status != .paused
+                    let buffering = status == .waitingToPlayAtSpecifiedRate
+                    if playing != self.isPlaying { self.isPlaying = playing }
+                    if buffering != self.isBuffering { self.isBuffering = buffering }
+                }
+            },
             player.observe(\.isMuted, options: [.new]) { [weak self] player, _ in
                 let muted = player.isMuted
                 Task { @MainActor in
-                    guard let self, muted != self.programmaticMute else { return }
+                    guard let self else { return }
+                    if self.isMuted != muted { self.isMuted = muted }
+                    guard muted != self.programmaticMute else { return }
                     self.programmaticMute = nil
                     self.onMuteChanged?(muted)
                 }
@@ -152,7 +250,8 @@ final class InlineVideoController {
             // Loop previews in place.
             player?.seek(to: .zero) { [weak self] _ in Task { @MainActor in self?.player?.play() } }
         case .playing:
-            // Leave the last frame up with controls; the system replay button takes it from here.
+            // Leave the last frame up with controls; the play button replays from the start.
+            didReachEnd = true
             if Self.audible === self, !isPresentedExternally {
                 Self.audible = nil
                 AudioSessionCoordinator.deactivate()

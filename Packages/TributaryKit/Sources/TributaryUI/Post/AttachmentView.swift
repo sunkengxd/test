@@ -276,7 +276,9 @@ private struct PollView: View {
                 Spacer()
                 if canVote, poll.allowsMultipleAnswers {
                     Button("Vote") { submit(selection) }
-                        .buttonStyle(.glassProminent)
+                        // Not glass: interactive glass inside feed cells breaks the hosting hierarchy.
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                         .controlSize(.small)
                         .disabled(selection.isEmpty)
                 } else if poll.hasVoted, poll.allowsRevoting, !poll.isClosed, onVote != nil {

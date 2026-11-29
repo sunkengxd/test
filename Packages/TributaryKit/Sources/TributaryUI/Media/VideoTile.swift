@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import TributaryDesignSystem
 import TributaryModel
@@ -23,22 +24,20 @@ struct VideoTile: View {
             RemoteImage(file: item.still, preview: item.preview, priority: .preview)
 
             if let player = controller.player, !hidesContent {
-                PlayerSurface(
-                    player: player,
-                    showsControls: controller.mode == .playing,
-                    fills: true,
-                    onReadyForDisplay: { ready in
-                        withAnimation(.easeOut(duration: 0.2)) { controller.isReadyForDisplay = ready }
-                    },
-                    onExternalPresentation: { controller.setPresentedExternally($0) }
-                )
-                .opacity(controller.isReadyForDisplay ? 1 : 0)
-                .allowsHitTesting(controller.mode == .playing)
+                surface(for: player)
+                    .opacity(controller.isReadyForDisplay ? 1 : 0)
             }
 
+            #if os(iOS)
+            if controller.mode == .playing, !hidesContent {
+                InlineVideoControls(controller: controller)
+                    .transition(.opacity)
+            }
+            #else
             if controller.mode == .playing && !controller.isReadyForDisplay {
                 ProgressView().tint(.white)
             }
+            #endif
 
             if controller.mode != .playing && !hidesContent {
                 Color.clear
@@ -88,6 +87,22 @@ struct VideoTile: View {
         .accessibilityAction(named: "Play", play)
     }
 
+    @ViewBuilder private func surface(for player: AVPlayer) -> some View {
+        let onReady: (Bool) -> Void = { ready in
+            withAnimation(.easeOut(duration: 0.2)) { controller.isReadyForDisplay = ready }
+        }
+        #if os(iOS)
+        // Feed cells can't host view controllers: a bare player layer, with SwiftUI controls.
+        InlinePlayerSurface(player: player, fills: true, external: controller.external, onReadyForDisplay: onReady)
+            .allowsHitTesting(false)
+        #else
+        PlayerSurface(player: player, showsControls: controller.mode == .playing, fills: true,
+                      onReadyForDisplay: onReady,
+                      onExternalPresentation: { controller.setPresentedExternally($0) })
+            .allowsHitTesting(controller.mode == .playing)
+        #endif
+    }
+
     private func activate() {
         guard !hidesContent, policy.canAutoplayVideos else { return }
         controller.startPreview(file: file, mimeType: mimeType, loader: loader, muted: policy.videosMuted)
@@ -119,9 +134,10 @@ struct VideoTile: View {
                 .foregroundStyle(.white)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 32, height: 32)
-                .glassEffect(.regular.tint(.black.opacity(0.25)).interactive(), in: .circle)
+                // Not `.interactive()`: inside feed cells its gravity-well view breaks the hosting hierarchy.
+                .glassEffect(.regular.tint(.black.opacity(0.25)), in: .circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .padding(8)
         .sensoryFeedback(.selection, trigger: policy.videosMuted)
         .accessibilityLabel(policy.videosMuted ? "Unmute" : "Mute")
