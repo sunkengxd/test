@@ -15,4 +15,6 @@ layers are disabled via `LOTTIE_IMAGE_MODULE_DISABLED` in `src/vector/config.h`)
 - `src/vector/vdrawhelper_neon.cpp`: guard is `__ARM_NEON__ && !LOTTIE_DISABLE_ARM_NEON` like the rest of
   the fork, so the NEON assembly (which isn't built for arm64) is never referenced. The package defines
   `LOTTIE_DISABLE_ARM_NEON`; the portable C path is auto-vectorized by clang.
+- `src/vector/pixman/vregion.cpp`: the region self-check is gated on `VREGION_SELFCHECK` instead of `DEBUG`
+  (Xcode defines `DEBUG` in Debug builds; the function it would call is compiled out).
 - `src/vector/vrle.cpp`: `#include <limits>` (only pulled in indirectly by some standard libraries).

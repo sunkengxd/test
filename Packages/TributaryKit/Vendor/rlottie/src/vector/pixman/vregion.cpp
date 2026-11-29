@@ -145,7 +145,9 @@ static void _pixman_log_error(const char *function, const char *message)
 #define GOOD_RECT(rect) ((rect)->x1 < (rect)->x2 && (rect)->y1 < (rect)->y2)
 #define BAD_RECT(rect) ((rect)->x1 > (rect)->x2 || (rect)->y1 > (rect)->y2)
 
-#ifdef DEBUG
+// Patched: was `#ifdef DEBUG`, which Xcode defines in Debug builds, but the self-check it calls
+// lives in a disabled (`#if 0`) section of this file.
+#ifdef VREGION_SELFCHECK
 
 #define GOOD(reg)                                              \
     do {                                                       \

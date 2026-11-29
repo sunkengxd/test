@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TributaryDesignSystem
 import TributaryModel
 import TributaryUI
 import UIKit

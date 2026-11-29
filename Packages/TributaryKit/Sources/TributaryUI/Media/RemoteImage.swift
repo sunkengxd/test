@@ -1,4 +1,5 @@
 import SwiftUI
+import TributaryDesignSystem
 import TributaryModel
 
 /// Shows Telegram's blurred inline preview immediately, then the real image.
