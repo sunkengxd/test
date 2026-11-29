@@ -92,7 +92,7 @@ The app drops to platform views where SwiftUI falls short:
 
 ### Animation engine
 
-- **Decoders.** rlottie (vendored C++ in `Vendor/rlottie`) renders Lottie; it's fast and thread-safe enough for
+- **Decoders.** Telegram's fork of rlottie (vendored C++ in `Vendor/rlottie`; upstream rlottie renders many of Telegram's animations incorrectly) renders Lottie; it's fast and thread-safe enough for
   dozens of small emoji. Video stickers are demuxed in Swift and decoded with libvpx
   (VP9, vendored in `Vendor/libvpx` and compiled as a regular package target) through a small C shim;
   the alpha channel is a second VP9 stream that's merged in with Accelerate.
