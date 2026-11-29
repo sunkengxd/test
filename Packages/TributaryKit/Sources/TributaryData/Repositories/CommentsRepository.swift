@@ -169,6 +169,10 @@ final class TDLibCommentsRepository: CommentsRepository {
             }
             continuation.onTermination = { _ in
                 task.cancel()
+                if FeedOpenChats.shared.contains(thread.chatID) {
+                    // Suspected: TDLib's open flag isn't counted, so this also closes it for the feed.
+                    AuditLog.logger.error("[comments-close] closing chat \(thread.chatID), which the feed keeps open as a source; watch for its new posts/reactions no longer arriving live")
+                }
                 Task { _ = try? await client.api.closeChat(chatId: thread.chatID) }
             }
         }

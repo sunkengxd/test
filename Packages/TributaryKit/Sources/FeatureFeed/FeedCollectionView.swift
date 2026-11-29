@@ -19,6 +19,9 @@ struct FeedCollectionView: UIViewControllerRepresentable {
     let selectedPostID: Post.ID?
     let header: AnyView?
     let footer: AnyView
+    /// Change whenever what the header/footer show changes; they're re-rendered only then.
+    let headerKey: AnyHashable
+    let footerKey: AnyHashable
     let scrollRequest: FeedViewModel.ScrollRequest?
     let cell: (Post) -> AnyView
     let onVisiblePostsChanged: ([Post.ID]) -> Void
@@ -40,7 +43,8 @@ struct FeedCollectionView: UIViewControllerRepresentable {
             mediaLoader: mediaLoader, playbackPolicy: playbackPolicy, audioPlayback: audioPlayback,
             pillReveal: pillReveal
         )
-        controller.update(posts: posts, scope: scope, selectedPostID: selectedPostID)
+        controller.update(posts: posts, scope: scope, selectedPostID: selectedPostID,
+                          headerKey: headerKey, footerKey: footerKey)
         if let scrollRequest, scrollRequest != controller.lastScrollRequest {
             controller.lastScrollRequest = scrollRequest
             controller.scroll(to: scrollRequest.target, animated: scrollRequest.animated)
@@ -79,6 +83,8 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
     private var visibility: [Post.ID: CellVisibility] = [:]
     private var reportedVisible: [Post.ID] = []
     private var scope: Source.ID??
+    private var headerKey: AnyHashable?
+    private var footerKey: AnyHashable?
     /// For the pill: the last offset seen, and offset moves made by the layout rather than the reader.
     private var lastOffset: CGFloat?
     private var offsetAdjustment: CGFloat = 0
@@ -164,8 +170,24 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
 
     // MARK: Updates
 
-    func update(posts newPosts: [Post], scope newScope: Source.ID?, selectedPostID newSelection: Post.ID?) {
-        guard isViewLoaded else { loadViewIfNeeded(); return update(posts: newPosts, scope: newScope, selectedPostID: newSelection) }
+    func update(posts newPosts: [Post], scope newScope: Source.ID?, selectedPostID newSelection: Post.ID?,
+                headerKey newHeaderKey: AnyHashable, footerKey newFooterKey: AnyHashable) {
+        guard isViewLoaded else {
+            loadViewIfNeeded()
+            return update(posts: newPosts, scope: newScope, selectedPostID: newSelection,
+                          headerKey: newHeaderKey, footerKey: newFooterKey)
+        }
+        let headerChanged = newHeaderKey != headerKey
+        let footerChanged = newFooterKey != footerKey
+        // SwiftUI re-runs the representable for reasons unrelated to the list: skip the snapshot
+        // rebuild (and the header/footer re-render) when nothing it shows changed.
+        if !headerChanged, !footerChanged, newSelection == selectedPostID, scope == .some(newScope),
+           newPosts.count == order.count, zip(newPosts, order).allSatisfy({ $0.id == $1 }),
+           newPosts.allSatisfy({ posts[$0.id] == $0 }) {
+            return
+        }
+        headerKey = newHeaderKey
+        footerKey = newFooterKey
         // Another source: the posts are swapped with an animation, and the reader goes to the top
         // (the view model asks for it). Within a timeline, the reading position is kept instead.
         let switchesScope = scope != nil && scope != .some(newScope)
@@ -188,7 +210,8 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         items.append(.footer)
         snapshot.appendItems(items)
         let existing = Set(dataSource.snapshot().itemIdentifiers)
-        let reconfigure = (changed.map(FeedItem.post) + [.header, .footer]).filter { existing.contains($0) && items.contains($0) }
+        let decorations: [FeedItem] = (headerChanged ? [.header] : []) + (footerChanged ? [.footer] : [])
+        let reconfigure = (changed.map(FeedItem.post) + decorations).filter { existing.contains($0) && items.contains($0) }
         snapshot.reconfigureItems(Array(Set(reconfigure)))
 
         if switchesScope {

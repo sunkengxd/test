@@ -53,7 +53,11 @@ final class AppModel {
 
     func logOut() async {
         audioPlayback.stop()
-        try? await container?.auth.logOut()
+        do {
+            try await container?.auth.logOut()
+        } catch {
+            AuditLog.logger.error("[logout-error] logOut failed silently: \(String(describing: error), privacy: .public)")
+        }
     }
 
     private func startSession() {
@@ -79,6 +83,7 @@ final class AppModel {
                     self.me = await container.account.refreshUser() ?? self.me
                 case .closed:
                     // TDLib instances can't be reused after closing (e.g. after logging out).
+                    AuditLog.logger.notice("[logout-restart] session closing/closed: starting a new TDLib session now")
                     UserDefaults.standard.set(false, forKey: Self.signedInKey)
                     container.resetLocalState()
                     self.me = nil
@@ -92,6 +97,10 @@ final class AppModel {
                     if UserDefaults.standard.bool(forKey: Self.signedInKey) {
                         UserDefaults.standard.set(false, forKey: Self.signedInKey)
                         container.resetLocalState()
+                        if let me = self.me {
+                            // Suspected: the previous account's avatar survives the reset.
+                            AuditLog.logger.error("[stale-account] session gone but user \(String(describing: me.id)) is still kept for the account button")
+                        }
                     }
                     self.phase = .signedOut
                 }
@@ -101,10 +110,26 @@ final class AppModel {
 
     /// Decodes the first screen's images (briefly) so the feed appears finished, not loading.
     private func showFeed(_ container: DataContainer) async {
+        showFeedCalls += 1
+        if showFeedCalls > 1 {
+            AuditLog.logger.notice("[launch-race] showFeed running \(self.showFeedCalls) times at once")
+        }
+        defer { showFeedCalls -= 1 }
         let firstScreen = Array(container.feed.snapshot(of: .all).posts.prefix(4))
+        if let anchor = container.feed.savedAnchor(.all), !firstScreen.contains(where: { $0.id == anchor.postID }) {
+            AuditLog.logger.notice("[launch-warmup] warming the newest posts, but the saved position is elsewhere")
+        }
+        let started = ContinuousClock.now
         await MediaPrefetcher.warm(firstScreen, loader: mediaLoader, timeout: .milliseconds(300))
+        AuditLog.logger.notice("[launch-warmup] first-frame warm-up took \(String(describing: ContinuousClock.now - started), privacy: .public) (limit 300 ms)")
+        if phase == .signedOut {
+            // Suspected: the optimistic launch shows the feed over a session that's gone.
+            AuditLog.logger.error("[launch-race] showing the feed although the session was found signed out meanwhile")
+        }
         phase = .signedIn
     }
+
+    private var showFeedCalls = 0
 }
 
 private extension DownloadPriority {

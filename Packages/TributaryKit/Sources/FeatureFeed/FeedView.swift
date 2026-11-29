@@ -43,7 +43,8 @@ public struct FeedView: View {
             // also animate posts being inserted above the reader, fighting the scroll view's
             // position correction (and UIKit logs "Decomposition of 'bounds'…").
             .overlay(alignment: .top) {
-                newPostsPill.animation(.snappyBounce, value: model.unseenAbove.count)
+                // Its own view: the pill follows every scroll step, and only it should re-render.
+                NewPostsPill(model: model, reveal: pillReveal)
             }
             .overlay(alignment: .bottom) {
                 banner.animation(.gentle, value: model.banner)
@@ -88,6 +89,8 @@ public struct FeedView: View {
                 selectedPostID: selectedPostID,
                 header: showsSourceStrip && model.sources.count > 1 ? AnyView(sourceStrip) : nil,
                 footer: AnyView(footer.frame(maxWidth: .infinity)),
+                headerKey: AnyHashable([AnyHashable(model.sources), AnyHashable(model.filter), AnyHashable(showsSourceStrip)]),
+                footerKey: AnyHashable("\(model.phase)|\(model.isLoadingOlder)|\(model.hasOlder)|\(model.posts.isEmpty)"),
                 scrollRequest: model.scrollRequest,
                 cell: { AnyView(card(for: $0)) },
                 onVisiblePostsChanged: { visible in
@@ -233,49 +236,6 @@ public struct FeedView: View {
         }
     }
 
-    /// Offered while there are posts above the reader they haven't seen, and pulled into view by
-    /// scrolling up: it follows the scroll point for point (down hides it the same way) and settles
-    /// to fully in or out when the scroll comes to rest. Tapping it is the only way the feed
-    /// scrolls up on its own.
-    @ViewBuilder private var newPostsPill: some View {
-        let unseen = model.unseenPosts
-        let reveal = pillReveal.progress
-        if !unseen.isEmpty || model.hasNewer, reveal > 0 {
-            Button {
-                Task { await model.jumpToLatest() }
-            } label: {
-                HStack(spacing: 8) {
-                    if !unseen.isEmpty {
-                        AvatarStack(Array(unseen.map(\.source.avatar).uniqued().prefix(3)), size: 20)
-                    }
-                    Group {
-                        if unseen.isEmpty {
-                            Text("Jump to latest")
-                        } else {
-                            Text("^[\(unseen.count) new post](inflect: true)\(model.hasNewer ? "+" : "")")
-                        }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .contentTransition(.numericText(value: Double(unseen.count)))
-                    Image(systemName: "arrow.up")
-                        .font(.footnote.weight(.bold))
-                }
-                .padding(.leading, unseen.isEmpty ? 14 : 8).padding(.trailing, 14)
-                .frame(height: 40)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .padding(.top, 8)
-            .scaleEffect(0.8 + 0.2 * reveal, anchor: .top)
-            .offset(y: -(1 - reveal) * 36)
-            .opacity(Double(min(reveal * 1.5, 1)))
-            .allowsHitTesting(reveal > 0.5)
-            .transition(.scale(scale: 0.8, anchor: .top).combined(with: .opacity))
-            .sensoryFeedback(.impact(weight: .light), trigger: unseen.count) { old, new in new > old }
-            .accessibilityHint("Scrolls to the newest posts")
-        }
-    }
-
     @ViewBuilder private var banner: some View {
         if let banner = model.banner {
             Label(banner.message, systemImage: "exclamationmark.circle.fill")
@@ -367,6 +327,59 @@ private struct SourceStrip: View {
 }
 
 // MARK: - New posts pill
+
+    /// Offered while there are posts above the reader they haven't seen, and pulled into view by
+    /// scrolling up: it follows the scroll point for point (down hides it the same way) and settles
+    /// to fully in or out when the scroll comes to rest. Tapping it is the only way the feed
+    /// scrolls up on its own.
+private struct NewPostsPill: View {
+    let model: FeedViewModel
+    let reveal: ScrollLinkedReveal
+
+    var body: some View {
+        content.animation(.snappyBounce, value: model.unseenAbove.count)
+    }
+
+    @ViewBuilder private var content: some View {
+        let unseen = model.unseenPosts
+        let progress = reveal.progress
+        if !unseen.isEmpty || model.hasNewer, progress > 0 {
+            Button {
+                Task { await model.jumpToLatest() }
+            } label: {
+                HStack(spacing: 8) {
+                    if !unseen.isEmpty {
+                        AvatarStack(Array(unseen.map(\.source.avatar).uniqued().prefix(3)), size: 20)
+                    }
+                    Group {
+                        if unseen.isEmpty {
+                            Text("Jump to latest")
+                        } else {
+                            Text("^[\(unseen.count) new post](inflect: true)\(model.hasNewer ? "+" : "")")
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .contentTransition(.numericText(value: Double(unseen.count)))
+                    Image(systemName: "arrow.up")
+                        .font(.footnote.weight(.bold))
+                }
+                .padding(.leading, unseen.isEmpty ? 14 : 8).padding(.trailing, 14)
+                .frame(height: 40)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .padding(.top, 8)
+            .scaleEffect(0.8 + 0.2 * progress, anchor: .top)
+            .offset(y: -(1 - progress) * 36)
+            .opacity(Double(min(progress * 1.5, 1)))
+            .allowsHitTesting(progress > 0.5)
+            .transition(.scale(scale: 0.8, anchor: .top).combined(with: .opacity))
+            .sensoryFeedback(.impact(weight: .light), trigger: unseen.count) { old, new in new > old }
+            .accessibilityHint("Scrolls to the newest posts")
+        }
+    }
+}
+
 
 /// How far the "new posts" pill is pulled into view (0...1). It moves with the scroll like
 /// Safari's toolbar, not on a direction change: every point scrolled up reveals a point of it,

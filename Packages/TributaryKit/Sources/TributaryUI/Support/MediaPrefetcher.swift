@@ -31,11 +31,10 @@ public enum MediaPrefetcher {
     /// Decodes images already on disk, giving up after `timeout` (used before the first frame).
     public static func warm(_ posts: [Post], loader: MediaLoader, timeout: Duration) async {
         let files = images(in: posts)
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await warm(files, loader: loader) }
-            group.addTask { try? await Task.sleep(for: timeout) }
-            await group.next()
-            group.cancelAll()
+        // Returns at the deadline even though decodes already started can't be interrupted.
+        _ = await withDeadline(timeout) { () async -> Bool? in
+            await warm(files, loader: loader)
+            return true
         }
     }
 

@@ -53,13 +53,27 @@ public final class CommentsViewModel {
     }
 
     func load(post: Post) async {
-        guard thread == nil else { return }
+        guard thread == nil else {
+            if eventsTask == nil {
+                // Suspected: after leaving and returning, live updates are never restarted.
+                AuditLog.logger.error("[comments-events] screen reappeared with live updates stopped; new comments won't show")
+            }
+            if case .failed = phase {
+                AuditLog.logger.error("[comments-retry] load skipped after an earlier failure; the screen stays failed")
+            }
+            return
+        }
         phase = .loading
         do {
             let thread = try await repository.thread(for: post)
             self.thread = thread
             startEvents(thread)
             let page = try await repository.comments(in: thread, olderThan: nil)
+            let dropped = Set(comments.map(\.id)).subtracting(page.map(\.id))
+            if !dropped.isEmpty {
+                // Suspected: live comments that arrived before the first page are overwritten.
+                AuditLog.logger.error("[comments-first-page] first page replaced \(dropped.count) live comment(s) that arrived while it loaded")
+            }
             comments = page
             hasOlder = !page.isEmpty
             phase = .loaded

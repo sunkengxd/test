@@ -48,5 +48,12 @@ int tributary_vp9_frame(TributaryVP9 *decoder, TributaryVP9Frame *frame) {
     frame->height = (int)image->d_h;
     frame->chromaShiftX = (int)image->x_chroma_shift;
     frame->chromaShiftY = (int)image->y_chroma_shift;
+    frame->colorRange = (int)image->range;
+    frame->colorSpace = (int)image->cs;
     return 1;
+}
+
+int tributary_vp9_image_format(TributaryVP9 *decoder) {
+    if (!decoder || !decoder->image) return -1;
+    return (int)decoder->image->fmt;
 }

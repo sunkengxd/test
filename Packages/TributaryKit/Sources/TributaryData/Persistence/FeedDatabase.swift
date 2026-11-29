@@ -43,6 +43,7 @@ final class FeedDatabase: @unchecked Sendable {
                 scope TEXT PRIMARY KEY, has_newer INTEGER NOT NULL, has_older INTEGER NOT NULL, newest_seen REAL)
             """)
         execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB NOT NULL)")
+        logFootprint(url)
     }
 
     deinit { sqlite3_close(db) }
@@ -189,5 +190,20 @@ final class FeedDatabase: @unchecked Sendable {
     private static func blob(_ statement: OpaquePointer, _ column: Int32) -> Data? {
         guard let bytes = sqlite3_column_blob(statement, column) else { return nil }
         return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, column)))
+    }
+
+    /// Audit: per-source windows are never removed, so the cache may only grow.
+    private func logFootprint(_ url: URL) {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.size] as? Int) ?? 0
+        let wal = (try? FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false) + "-wal")[.size] as? Int) ?? 0
+        var statement: OpaquePointer?
+        var scopes = 0, posts = 0
+        if sqlite3_prepare_v2(db, "SELECT COUNT(DISTINCT scope), COUNT(*) FROM posts", -1, &statement, nil) == SQLITE_OK,
+           sqlite3_step(statement) == SQLITE_ROW {
+            scopes = Int(sqlite3_column_int64(statement, 0))
+            posts = Int(sqlite3_column_int64(statement, 1))
+        }
+        sqlite3_finalize(statement)
+        AuditLog.logger.notice("[db-growth] feed cache: \(bytes / 1024) KB (+\(wal / 1024) KB WAL), \(scopes) timelines, \(posts) stored posts")
     }
 }

@@ -39,6 +39,12 @@ struct MainView: View {
             if isCompact { stack } else { split }
         }
         .task { await feed.run() }
+        .onChange(of: isCompact) { _, compact in
+            // Suspected: the open thread (and its draft) is rebuilt, and stack/split state drift apart.
+            let pushed = path.count
+            let selected = selectedPost != nil
+            AuditLog.logger.notice("[layout-switch] now \(compact ? "stack" : "split", privacy: .public); stack path \(pushed), split selection \(selected ? "set" : "none", privacy: .public)")
+        }
         .sheet(isPresented: $isPickingSources) {
             SourcesPickerView(model: SourcesViewModel(repository: container.sources))
         }
@@ -84,6 +90,15 @@ struct MainView: View {
         if let post = feed.post(withID: id) ?? (selectedPost?.id == id ? selectedPost : nil) {
             CommentsScreen(post: post, feed: feed, container: container)
                 .id(id)
+                .onAppear {
+                    if selectedPost?.id != id {
+                        AuditLog.logger.notice("[layout-switch] showing comments for a post other than the split selection")
+                    }
+                }
+        } else {
+            Color.clear.onAppear {
+                AuditLog.logger.error("[layout-switch] pushed comments for a post that isn't in the current feed: blank screen")
+            }
         }
     }
 
@@ -151,6 +166,10 @@ private struct Sidebar: View {
         Binding(
             get: { feed.filter.map(Item.source) ?? .all },
             set: { item in
+                if item == nil {
+                    // Suspected: a deselect (click on empty space) is treated as picking All Posts.
+                    AuditLog.logger.notice("[sidebar-deselect] sidebar selection cleared; switching to All Posts")
+                }
                 let id: Source.ID? = if case .source(let id) = item { id } else { nil }
                 Task { await feed.setFilter(id) }
             }

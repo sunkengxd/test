@@ -101,13 +101,7 @@ extension StickerAnimationLoader {
     static func prepareOneShot(for sticker: StickerMedia, points: CGFloat, scale: CGFloat,
                                loader: MediaLoader, timeout: Duration) async -> SharedAnimation? {
         let pixels = pixelSize(for: points, scale: scale)
-        return await withTaskGroup(of: SharedAnimation?.self) { group in
-            group.addTask { await oneShot(for: sticker, pixels: pixels, loader: loader) }
-            group.addTask { try? await Task.sleep(for: timeout); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        return await withDeadline(timeout) { await oneShot(for: sticker, pixels: pixels, loader: loader) }
     }
 }
 

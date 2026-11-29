@@ -163,7 +163,7 @@ struct ReactionChip: View {
             // Chips added by the picker or a double-tap appear before their assets have loaded.
             var assets = known
             if assets == nil {
-                assets = await withTimeout(.milliseconds(600)) { await loader.reactionAnimations(kind) }
+                assets = await withDeadline(.milliseconds(600)) { await loader.reactionAnimations(kind) }
             }
             if let assets { animations = assets }
             guard let assets else { pop += 1; return }
@@ -196,16 +196,6 @@ private func withoutAnimation(_ body: () -> Void) {
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction, body)
-}
-
-private func withTimeout<T: Sendable>(_ timeout: Duration, _ operation: @escaping @Sendable () async -> T?) async -> T? {
-    await withTaskGroup(of: T?.self) { group in
-        group.addTask { await operation() }
-        group.addTask { try? await Task.sleep(for: timeout); return nil }
-        let first = await group.next() ?? nil
-        group.cancelAll()
-        return first
-    }
 }
 
 /// Decoded, ready-to-play animations for one tap.

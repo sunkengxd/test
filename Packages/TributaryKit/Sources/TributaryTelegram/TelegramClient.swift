@@ -62,8 +62,16 @@ public final class TelegramClient: @unchecked Sendable {
         switch update {
         case .updateAuthorizationState(let change):
             if case .authorizationStateWaitTdlibParameters = change.authorizationState {
-                Task { try? await self.sendParameters() }
+                Task {
+                    do {
+                        try await self.sendParameters()
+                    } catch {
+                        // Suspected after logging out: the previous instance still holds the database.
+                        AuditLog.logger.error("[logout-restart] setTdlibParameters failed: \(String(describing: error), privacy: .public)")
+                    }
+                }
             }
+            AuditLog.logger.debug("[auth] TDLib state: \(String(String(describing: change.authorizationState).prefix(60)), privacy: .public)")
             authorizationBroadcast.yield(TDValue(change.authorizationState))
         case .updateChatFolders(let folders):
             foldersBroadcast.yield(TDValue(folders.chatFolders))

@@ -1,6 +1,7 @@
 import Accelerate
 import CVPX
 import Foundation
+import TributaryModel
 
 /// Decodes Telegram video stickers: VP9 in WebM, with the alpha channel as a second VP9 stream.
 public final class WebMFrameDecoder: FrameDecoder {
@@ -16,20 +17,35 @@ public final class WebMFrameDecoder: FrameDecoder {
     /// Source-size BGRA scratch space, scaled into the canvas.
     private var scratch: [UInt8] = []
 
+    // Audit diagnostics.
+    private static let liveDecoders = ManagedCounter()
+    private let streamHasAlpha: Bool
+    private var reportedColor = false
+    private var reportedMissingAlpha = false
+    private var reportedFormat = false
+    private var rewinds = 0
+
     public init?(data: Data) {
         guard let demuxer = WebMDemuxer(data: data), demuxer.codecID == "V_VP9" else { return nil }
         frames = demuxer.frames
         sourceWidth = demuxer.width
         sourceHeight = demuxer.height
         frameDuration = demuxer.frameDuration
+        streamHasAlpha = demuxer.frames.contains { $0.alpha != nil }
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
         reset()
         guard color != nil else { return nil }
+        let live = Self.liveDecoders.add(1)
+        if live % 10 == 0 {
+            // Suspected: cached animations keep their decoders (and libvpx buffers) forever.
+            AuditLog.logger.notice("[sticker-memory] \(live) WebM decoders alive (each holds two VP9 contexts + \(self.sourceWidth)x\(self.sourceHeight) scratch)")
+        }
     }
 
     deinit {
         tributary_vp9_destroy(color)
         tributary_vp9_destroy(alpha)
+        _ = Self.liveDecoders.add(-1)
     }
 
     private func reset() {
@@ -43,7 +59,15 @@ public final class WebMFrameDecoder: FrameDecoder {
     public func render(frame index: Int, into canvas: FrameCanvas) -> Bool {
         let index = index % frames.count
         // VP9 frames depend on earlier ones: rewind to the keyframe at 0 when going backwards.
-        if index < nextIndex { reset() }
+        if index < nextIndex {
+            rewinds += 1
+            if index > 0 || rewinds % 20 == 0 {
+                // A rewind to 0 once per loop is the suspected waste; a rewind to a later frame
+                // re-decodes everything before it (wanted frames decoded out of order).
+                AuditLog.logger.notice("[sticker-decode] rewind #\(self.rewinds) to frame \(index) from \(self.nextIndex) of \(self.frames.count) (\(self.sourceWidth)x\(self.sourceHeight)): decoders rebuilt, \(index) frames re-decoded")
+            }
+            reset()
+        }
         while nextIndex < index {
             _ = decode(frames[nextIndex])
             nextIndex += 1
@@ -58,6 +82,16 @@ public final class WebMFrameDecoder: FrameDecoder {
         let ok = frame.data.withUnsafeBytes { tributary_vp9_decode(color, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) == 0 }
         if let alphaData = frame.alpha, let alpha {
             _ = alphaData.withUnsafeBytes { tributary_vp9_decode(alpha, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+        }
+        if streamHasAlpha, frame.alpha == nil, !reportedMissingAlpha {
+            reportedMissingAlpha = true
+            // Suspected: such a frame is drawn with the previous frame's transparency.
+            AuditLog.logger.error("[sticker-alpha] transparent sticker has a frame without alpha data; it reuses the previous frame's mask")
+        }
+        if !ok || tributary_vp9_image_format(color) == -1 { return ok }
+        if !reportedFormat, tributary_vp9_image_format(color) != 0x102 /* VPX_IMG_FMT_I420 */ {
+            reportedFormat = true
+            AuditLog.logger.error("[sticker-format] unsupported VP9 image format \(tributary_vp9_image_format(color)); the sticker stays blank")
         }
         return ok
     }
@@ -78,6 +112,11 @@ public final class WebMFrameDecoder: FrameDecoder {
         guard tributary_vp9_frame(color, &frame) == 1,
               let yPlane = frame.planes.0, let uPlane = frame.planes.1, let vPlane = frame.planes.2
         else { return false }
+        if !reportedColor, frame.colorRange != 0 || (frame.colorSpace != 0 && frame.colorSpace != 1) {
+            reportedColor = true
+            // Suspected: always converted as BT.601 video range, so these colours come out wrong.
+            AuditLog.logger.error("[sticker-color] stream uses range \(frame.colorRange) (1 = full) / colour space \(frame.colorSpace) (2 = BT.709); drawn as BT.601 video range")
+        }
 
         let width = Int(frame.width), height = Int(frame.height)
         let rowBytes = width * 4
@@ -129,4 +168,11 @@ public final class WebMFrameDecoder: FrameDecoder {
             }
         }
     }
+}
+
+/// A thread-safe counter (audit diagnostics).
+final class ManagedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func add(_ delta: Int) -> Int { lock.withLock { value += delta; return value } }
 }

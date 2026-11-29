@@ -85,7 +85,15 @@ public final class FeedViewModel {
     // MARK: Lifecycle
 
     /// Runs for as long as the feed is on screen: follows the selection and keeps the scope in sync.
+    /// Audit: feeds running at once (one per window); they share one repository.
+    private static var running = 0
+
     public func run() async {
+        Self.running += 1
+        if Self.running > 1 {
+            AuditLog.logger.error("[multi-window] \(Self.running) feeds running at once against one repository; closing one window deactivates the shared feed")
+        }
+        defer { Self.running -= 1 }
         observe(scope)
         for await ids in sourcesRepository.selectedSourceIDs() {
             let changed = ids != selectedIDs
@@ -129,17 +137,20 @@ public final class FeedViewModel {
     /// they're older than what the reader already scrolled past.
     private func apply(_ snapshot: FeedSnapshot) {
         let known = Set(posts.map(\.id))
+        var unseen = unseenAbove
         let anchorIndex = anchorID.flatMap { id in snapshot.posts.firstIndex { $0.id == id } }
         if let anchorIndex, !known.isEmpty {
             for post in snapshot.posts[..<anchorIndex] where !known.contains(post.id) && post.date > (newestSeen ?? .distantPast) {
-                unseenAbove.insert(post.id)
+                unseen.insert(post.id)
             }
         }
-        posts = snapshot.posts
-        hasNewer = snapshot.hasNewer
-        hasOlder = snapshot.hasOlder
+        unseen.formIntersection(snapshot.posts.map(\.id))
+        // Observed properties are written only when they change (each write re-renders the feed).
+        if snapshot.posts != posts { posts = snapshot.posts }
+        if snapshot.hasNewer != hasNewer { hasNewer = snapshot.hasNewer }
+        if snapshot.hasOlder != hasOlder { hasOlder = snapshot.hasOlder }
+        if unseen != unseenAbove { unseenAbove = unseen }
         newestSeen = max(newestSeen ?? .distantPast, snapshot.newestSeen ?? .distantPast)
-        unseenAbove.formIntersection(posts.map(\.id))
         if phase == .loading, !posts.isEmpty { phase = .loaded }
     }
 
@@ -201,8 +212,10 @@ public final class FeedViewModel {
             anchorID = topPost.id
             feed.saveAnchor(FeedAnchor(post: topPost), for: scope)
         }
-        unseenAbove.subtract(ids)
-        if top == 0 { unseenAbove = [] }
+        // Only write when something changes: every write to an observed property re-renders the
+        // feed, which rebuilds the collection view's snapshot, on every scroll step otherwise.
+        let unseen = top == 0 ? [] : unseenAbove.subtracting(ids)
+        if unseen != unseenAbove { unseenAbove = unseen }
 
         let visible = indices.map { posts[$0] }
         let scope = self.scope

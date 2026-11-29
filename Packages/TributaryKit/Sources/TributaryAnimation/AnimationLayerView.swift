@@ -87,6 +87,15 @@ open class AnimationLayerView: PlatformView {
 
     private func updateRegistration() {
         guard let animation else { return }
+        if !animation.loops, animation.frameCount <= 1, isPlaying, window != nil, onFinished != nil {
+            // A one-frame one-shot never runs on the clock, which is what reports completion:
+            // it's finished as soon as it's shown. (Deferred: this runs inside view updates.)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.animation === animation else { return }
+                self.playbackFinished()
+            }
+            return
+        }
         let shouldRun = isPlaying && window != nil && animation.frameCount > 1
         if shouldRun, !isRegistered {
             AnimationClock.shared.register(self, for: animation)

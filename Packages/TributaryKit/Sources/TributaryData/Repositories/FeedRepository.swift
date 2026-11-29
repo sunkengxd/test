@@ -52,6 +52,8 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
     private var listener: Task<Void, Never>?
     private var trimmedScopes: Set<String> = []
     private var refreshedThisSession: Set<Post.ID> = []
+    /// Audit: reaction toggles currently waiting for the server, per message and reaction.
+    private var togglesInFlight: [String: Int] = [:]
 
     /// A restored window keeps at most this many posts below the reading position.
     private static let restoredWindowLimit = 150
@@ -99,9 +101,12 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
     // MARK: Syncing
 
     func activate(_ scope: FeedScope, sources: Set<Source.ID>) async throws {
-        let previous = lock.withLock { () -> Set<Source.ID> in
+        let (previous, previousScope) = lock.withLock { () -> (Set<Source.ID>, FeedScope?) in
             defer { selected = sources; activeScope = scope }
-            return selected
+            return (selected, activeScope)
+        }
+        if let previousScope, previousScope != scope {
+            AuditLog.logger.notice("[multi-window] feed activated for \(scope.key, privacy: .public), replacing \(previousScope.key, privacy: .public)")
         }
         startListening()
         await client.waitUntilAuthorized()
@@ -121,7 +126,13 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
             }
             await paging.reset(scope.key)
             if added {
-                try await reload(scope, around: savedAnchor(scope))
+                do {
+                    try await reload(scope, around: savedAnchor(scope))
+                } catch {
+                    // Suspected: the new source set is already stored, so no later activate reloads.
+                    AuditLog.logger.error("[source-added] reload after adding sources failed: \(String(describing: error), privacy: .public); stored sources already updated")
+                    throw error
+                }
                 return
             }
         } else if previous != sources {
@@ -131,10 +142,19 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
         if store.snapshot(scope.key).posts.isEmpty {
             try await reload(scope, around: nil)
         }
+        if scope == .all {
+            let posts = store.snapshot(scope.key).posts
+            let missing = sources.filter { id in !posts.contains { $0.id.chatID == id } }
+            if !missing.isEmpty, !posts.isEmpty {
+                // Expected for quiet sources; suspicious right after adding a source.
+                AuditLog.logger.notice("[source-added] All window (\(posts.count) posts) has none from sources \(missing.sorted().map(String.init).joined(separator: ","), privacy: .public)")
+            }
+        }
     }
 
     func deactivate() async {
-        lock.withLock { activeScope = nil }
+        let scope = lock.withLock { () -> FeedScope? in defer { activeScope = nil }; return activeScope }
+        AuditLog.logger.notice("[multi-window] feed deactivated (was \(scope?.key ?? "none", privacy: .public)); live updates stop")
         await setOpenChats([])
     }
 
@@ -307,14 +327,31 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
     func toggleReaction(_ kind: ReactionKind, on post: Post) async throws {
         let wasChosen = post.interactions.reactions.first { $0.kind == kind }?.isChosen ?? false
         let before = post.interactions.reactions
+        let auditKey = "\(post.id.chatID):\(post.anchorMessageID):\(kind.glyph)"
+        let overlapping = lock.withLock { () -> Int in
+            togglesInFlight[auditKey, default: 0] += 1
+            return togglesInFlight[auditKey]! - 1
+        }
+        defer { _ = lock.withLock { togglesInFlight[auditKey]? -= 1 } }
+        if overlapping > 0 {
+            // Suspected: both toggles read the same stale `isChosen` and send the same request.
+            AuditLog.logger.error("[reaction-double-toggle] \(auditKey, privacy: .public): toggle while \(overlapping) earlier one(s) in flight; this one sends isChosen=\(wasChosen)")
+        }
         setReactions(before.toggling(kind), on: post)
         do {
             try await reactions.toggle(kind, isChosen: wasChosen, chatID: post.id.chatID, messageID: post.anchorMessageID)
         } catch {
+            let current = store.snapshot(activeScopeKey).posts.first { $0.id == post.id }?.interactions.reactions
+            if let current, current != before.toggling(kind) {
+                // Suspected: the rollback overwrites changes made since the toggle started.
+                AuditLog.logger.error("[reaction-rollback] \(auditKey, privacy: .public): toggle failed after reactions changed meanwhile; rolling back to a stale state")
+            }
             setReactions(before, on: post)
             throw error
         }
     }
+
+    private var activeScopeKey: String { lock.withLock { activeScope?.key ?? FeedScope.all.key } }
 
     private func setReactions(_ reactions: [Reaction], on post: Post) {
         store.updateLoadedWindows { _, window in
@@ -339,12 +376,15 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
         for post in stale {
             var fresh: [Message] = []
             var gone: Set<Int64> = []
+            var failed = 0
             for id in post.messageIDs {
                 do {
                     fresh.append(try await client.api.getMessage(chatId: post.id.chatID, messageId: id))
                 } catch let error as TDLibKit.Error where error.code == 404 {
                     gone.insert(id) // deleted while the app was closed
                 } catch {
+                    failed += 1
+                    AuditLog.logger.notice("[album-refresh] getMessage \(id) of post \(post.id.chatID):\(post.id.key) failed: \(String(describing: error), privacy: .public)")
                     continue // offline or similar: keep what's stored
                 }
             }
@@ -355,7 +395,14 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
             let mapped = await mapper.posts(from: fresh)
             store.updateLoadedWindows { _, window in
                 for refreshed in mapped where window.posts.contains(where: { $0.id == refreshed.id }) {
-                    if let index = window.posts.firstIndex(where: { $0.id == refreshed.id }) { window.posts[index] = refreshed }
+                    if let index = window.posts.firstIndex(where: { $0.id == refreshed.id }) {
+                        let before = window.posts[index]
+                        if failed > 0, refreshed.media.count < before.media.count {
+                            // Suspected: a partial fetch replaces the stored album, losing items for good.
+                            AuditLog.logger.error("[album-refresh] post \(post.id.chatID):\(post.id.key) refreshed with \(failed) failed fetches: media \(before.media.count) -> \(refreshed.media.count), messages \(before.messageIDs.count) -> \(refreshed.messageIDs.count)")
+                        }
+                        window.posts[index] = refreshed
+                    }
                 }
             }
         }
@@ -371,6 +418,7 @@ final class TDLibFeedRepository: FeedRepository, @unchecked Sendable {
     }
 
     private func setOpenChats(_ sources: Set<Source.ID>) async {
+        FeedOpenChats.shared.set(sources)
         let (toOpen, toClose) = await openChats.diff(to: sources)
         for id in toOpen { _ = try? await client.api.openChat(chatId: id) }
         for id in toClose { _ = try? await client.api.closeChat(chatId: id) }
@@ -434,6 +482,15 @@ private actor PivotCache {
         resolved[chatID] = .some(message.map(TDValue.init))
         return message
     }
+}
+
+/// Audit: the chats the feed keeps open, so other repositories can tell when they'd close one.
+final class FeedOpenChats: @unchecked Sendable {
+    static let shared = FeedOpenChats()
+    private let lock = NSLock()
+    private var ids: Set<Int64> = []
+    func set(_ ids: Set<Int64>) { lock.withLock { self.ids = ids } }
+    func contains(_ id: Int64) -> Bool { lock.withLock { ids.contains(id) } }
 }
 
 private actor OpenChatsTracker {

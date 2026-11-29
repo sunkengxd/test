@@ -101,6 +101,10 @@ final class TDLibMediaRepository: MediaRepository {
                 }
 
                 await client.waitUntilAuthorized()
+                if Task.isCancelled {
+                    // Suspected: requests abandoned before sign-in completed still start downloading.
+                    AuditLog.logger.notice("[download-abandoned] \(file.cacheKey, privacy: .public): starting a download nobody waits for any more")
+                }
                 let started: TDLibKit.File
                 do {
                     started = try await Self.startDownload(file, priority: priority, client: client)
@@ -148,7 +152,17 @@ final class TDLibMediaRepository: MediaRepository {
                 }
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { termination in
+                task.cancel()
+                guard case .cancelled = termination else { return }
+                // Suspected: TDLib keeps downloading after the view that wanted the file went away.
+                Task {
+                    guard let id = try? await FileIDResolver.shared.id(for: file, client: client),
+                          let state = try? await client.api.getFile(fileId: id),
+                          state.local.isDownloadingActive else { return }
+                    AuditLog.logger.notice("[download-abandoned] \(file.cacheKey, privacy: .public): still downloading (\(state.local.downloadedSize)/\(max(state.size, state.expectedSize)) bytes) after its view went away")
+                }
+            }
         }
     }
 }

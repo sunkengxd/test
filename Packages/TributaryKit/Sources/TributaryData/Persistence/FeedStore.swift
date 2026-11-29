@@ -65,18 +65,22 @@ final class FeedStore: @unchecked Sendable {
     }
 
     /// Changes one window. Returns the committed snapshot.
+    ///
+    /// Observers are told inside the lock: writers on different threads (live updates, paging,
+    /// visibility refreshes) then publish in the order they committed, so the newest committed
+    /// state is always the last one observers see. Yielding never runs observer code inline.
     @discardableResult
     func update(_ scope: String, _ change: (inout Window) -> Void) -> FeedSnapshot {
-        let (snapshot, broadcast): (FeedSnapshot?, AsyncBroadcast<FeedSnapshot>?) = lock.withLock {
+        lock.withLock {
             let before = loadedWindow(scope)
             var after = before
             change(&after)
-            guard after != before else { return (nil, nil) }
+            guard after != before else { return before.snapshot }
             commit(scope, from: before, to: after)
-            return (after.snapshot, broadcasts[scope])
+            let snapshot = after.snapshot
+            broadcasts[scope]?.yield(snapshot)
+            return snapshot
         }
-        if let snapshot { broadcast?.yield(snapshot) }
-        return snapshot ?? self.snapshot(scope)
     }
 
     /// Applies a change to every window currently in use (live updates touch all of them).
@@ -87,21 +91,20 @@ final class FeedStore: @unchecked Sendable {
 
     /// Replaces a window wholesale (an explicit reload).
     func replace(_ scope: String, posts: [Post], state: FeedDatabase.WindowState) {
-        let (snapshot, broadcast): (FeedSnapshot, AsyncBroadcast<FeedSnapshot>?) = lock.withLock {
+        lock.withLock {
             let window = Window(posts: posts, state: state)
             database.commit(scope: scope, upserting: posts, deleting: [], state: state, replacingAll: true)
             windows[scope] = window
-            return (window.snapshot, broadcasts[scope])
+            broadcasts[scope]?.yield(window.snapshot)
         }
-        broadcast?.yield(snapshot)
     }
 
     func wipe() {
         lock.withLock {
             database.wipe()
             windows = [:]
+            for broadcast in broadcasts.values { broadcast.yield(.empty) }
         }
-        for broadcast in lock.withLock({ Array(broadcasts.values) }) { broadcast.yield(.empty) }
     }
 
     // MARK: Private (lock held)

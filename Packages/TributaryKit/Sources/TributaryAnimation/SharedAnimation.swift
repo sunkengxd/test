@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import TributaryModel
 
 /// One animation at one pixel size, shared by every view that shows it: ten copies of the same
 /// emoji decode once and stay in sync, the way Telegram does it.
@@ -91,9 +92,21 @@ public final class SharedAnimation: @unchecked Sendable {
                 return frame
             }
             guard let next else { return }
+            let started = DispatchTime.now().uptimeNanoseconds
             if let image = renderFrame(next) { lock.withLock { frames[next] = image } }
+            let milliseconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            if milliseconds > frameDuration * 1000 {
+                slowFrames += 1
+                if slowFrames == 1 || slowFrames % 30 == 0 {
+                    // Suspected for large video stickers: decoding can't keep up, so playback stalls.
+                    AuditLog.logger.notice("[sticker-decode] \(self.key, privacy: .public): frame \(next) took \(String(format: "%.1f", milliseconds), privacy: .public) ms, budget \(String(format: "%.1f", self.frameDuration * 1000), privacy: .public) ms (\(self.slowFrames) slow so far, caches all frames: \(self.keepsAllFrames))")
+                }
+            }
         }
     }
+
+    /// Audit: frames that took longer to decode than they're shown for (touched on `queue` only).
+    private var slowFrames = 0
 
     private func renderFrame(_ index: Int) -> CGImage? {
         guard decoder.render(frame: index, into: canvas) else { return nil }

@@ -17,7 +17,9 @@ public struct RemoteImage: View {
     private let showsPlaceholder: Bool
 
     @Environment(\.mediaLoader) private var loader
-    @State private var image: DecodedImage?
+    /// The decoded image and the file it belongs to: a view whose file changes (a reused avatar
+    /// slot) must never keep showing the previous file's picture.
+    @State private var loaded: (key: String, image: DecodedImage)?
 
     public init(
         file: FileRef?, preview: Data?, priority: MediaLoader.Priority = .preview,
@@ -35,6 +37,11 @@ public struct RemoteImage: View {
     private var cachedImage: DecodedImage? {
         guard let file, let url = loader.cachedURL(file) else { return nil }
         return ImagePipeline.cached(url: url, maxPixelSize: maxPixelSize)
+    }
+
+    private var image: DecodedImage? {
+        guard let loaded, loaded.key == file?.cacheKey else { return nil }
+        return loaded.image
     }
 
     public var body: some View {
@@ -62,14 +69,17 @@ public struct RemoteImage: View {
             .clipped()
             .task(id: file?.cacheKey) {
                 guard let file, cachedImage == nil else { return }
+                let key = file.cacheKey
                 // On disk already: decode and swap in without animation.
                 if let url = loader.cachedURL(file) {
-                    image = await ImagePipeline.decode(url: url, maxPixelSize: maxPixelSize)
+                    let decoded = await ImagePipeline.decode(url: url, maxPixelSize: maxPixelSize)
+                    if !Task.isCancelled { loaded = decoded.map { (key: key, image: $0) } }
                     return
                 }
                 guard let url = await loader.url(for: file, priority: priority) else { return }
                 let decoded = await ImagePipeline.decode(url: url, maxPixelSize: maxPixelSize)
-                withAnimation(.easeOut(duration: 0.25)) { image = decoded }
+                guard !Task.isCancelled, let decoded else { return }
+                withAnimation(.easeOut(duration: 0.25)) { loaded = (key: key, image: decoded) }
             }
     }
 }
