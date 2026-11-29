@@ -1,37 +1,33 @@
 /*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
 #include "config.h"
 #include "lottieitem.h"
+#include "lottieloader.h"
 #include "lottiemodel.h"
 #include "rlottie.h"
 
 #include <fstream>
 
 using namespace rlottie;
-using namespace rlottie::internal;
 
-RLOTTIE_API void rlottie::configureModelCacheSize(size_t cacheSize)
+LOT_EXPORT void configureModelCacheSize(size_t cacheSize)
 {
-    internal::model::configureModelCacheSize(cacheSize);
+    LottieLoader::configureModelCacheSize(cacheSize);
 }
 
 struct RenderTask {
@@ -47,54 +43,47 @@ using SharedRenderTask = std::shared_ptr<RenderTask>;
 
 class AnimationImpl {
 public:
-    void    init(std::shared_ptr<model::Composition> composition);
+    void    init(const std::shared_ptr<LOTModel> &model);
     bool    update(size_t frameNo, const VSize &size, bool keepAspectRatio);
     VSize   size() const { return mModel->size(); }
     double  duration() const { return mModel->duration(); }
     double  frameRate() const { return mModel->frameRate(); }
     size_t  totalFrame() const { return mModel->totalFrame(); }
     size_t  frameAtPos(double pos) const { return mModel->frameAtPos(pos); }
-    Surface render(size_t frameNo, const Surface &surface,
-                   bool keepAspectRatio);
-    std::future<Surface> renderAsync(size_t frameNo, Surface &&surface,
-                                     bool keepAspectRatio);
+    Surface render(size_t frameNo, const Surface &surface, bool keepAspectRatio);
+    std::future<Surface> renderAsync(size_t frameNo, Surface &&surface, bool keepAspectRatio);
     const LOTLayerNode * renderTree(size_t frameNo, const VSize &size);
 
     const LayerInfoList &layerInfoList() const
     {
-        if (mLayerList.empty()) {
-            mLayerList = mModel->layerInfoList();
-        }
-        return mLayerList;
+        return mModel->layerInfoList();
     }
-    const MarkerList &markers() const { return mModel->markers(); }
-    void              setValue(const std::string &keypath, LOTVariant &&value);
-    void              removeFilter(const std::string &keypath, Property prop);
+    void setValue(const std::string &keypath, LOTVariant &&value);
+    void removeFilter(const std::string &keypath, Property prop);
 
 private:
-    mutable LayerInfoList                  mLayerList;
-    model::Composition *                   mModel;
-    SharedRenderTask                       mTask;
-    std::atomic<bool>                      mRenderInProgress;
-    std::unique_ptr<renderer::Composition> mRenderer{nullptr};
+    std::string                  mFilePath;
+    std::shared_ptr<LOTModel>    mModel;
+    std::unique_ptr<LOTCompItem> mCompItem;
+    SharedRenderTask             mTask;
+    std::atomic<bool>            mRenderInProgress;
 };
 
 void AnimationImpl::setValue(const std::string &keypath, LOTVariant &&value)
 {
     if (keypath.empty()) return;
-    mRenderer->setValue(keypath, value);
+    mCompItem->setValue(keypath, value);
 }
 
 const LOTLayerNode *AnimationImpl::renderTree(size_t frameNo, const VSize &size)
 {
     if (update(frameNo, size, true)) {
-        mRenderer->buildRenderTree();
+        mCompItem->buildRenderTree();
     }
-    return mRenderer->renderTree();
+    return mCompItem->renderTree();
 }
 
-bool AnimationImpl::update(size_t frameNo, const VSize &size,
-                           bool keepAspectRatio)
+bool AnimationImpl::update(size_t frameNo, const VSize &size, bool keepAspectRatio)
 {
     frameNo += mModel->startFrame();
 
@@ -102,11 +91,10 @@ bool AnimationImpl::update(size_t frameNo, const VSize &size,
 
     if (frameNo < mModel->startFrame()) frameNo = mModel->startFrame();
 
-    return mRenderer->update(int(frameNo), size, keepAspectRatio);
+    return mCompItem->update(int(frameNo), size, keepAspectRatio);
 }
 
-Surface AnimationImpl::render(size_t frameNo, const Surface &surface,
-                              bool keepAspectRatio)
+Surface AnimationImpl::render(size_t frameNo, const Surface &surface, bool keepAspectRatio)
 {
     bool renderInProgress = mRenderInProgress.load();
     if (renderInProgress) {
@@ -115,20 +103,18 @@ Surface AnimationImpl::render(size_t frameNo, const Surface &surface,
     }
 
     mRenderInProgress.store(true);
-    update(
-        frameNo,
-        VSize(int(surface.drawRegionWidth()), int(surface.drawRegionHeight())),
-        keepAspectRatio);
-    mRenderer->render(surface);
+    update(frameNo,
+           VSize(int(surface.drawRegionWidth()), int(surface.drawRegionHeight())), keepAspectRatio);
+    mCompItem->render(surface);
     mRenderInProgress.store(false);
 
     return surface;
 }
 
-void AnimationImpl::init(std::shared_ptr<model::Composition> composition)
+void AnimationImpl::init(const std::shared_ptr<LOTModel> &model)
 {
-    mModel = composition.get();
-    mRenderer = std::make_unique<renderer::Composition>(composition);
+    mModel = model;
+    mCompItem = std::make_unique<LOTCompItem>(mModel.get());
     mRenderInProgress = false;
 }
 
@@ -159,7 +145,7 @@ class RenderTaskScheduler {
         while (true) {
             bool             success = false;
             SharedRenderTask task;
-            for (unsigned n = 0; n != _count * 2; ++n) {
+            for (unsigned n = 0; n != _count * 32; ++n) {
                 if (_q[(i + n) % _count].try_pop(task)) {
                     success = true;
                     break;
@@ -167,8 +153,8 @@ class RenderTaskScheduler {
             }
             if (!success && !_q[i].pop(task)) break;
 
-            auto result = task->playerImpl->render(task->frameNo, task->surface,
-                                                   task->keepAspectRatio);
+            auto result =
+                task->playerImpl->render(task->frameNo, task->surface, task->keepAspectRatio);
             task->sender.set_value(result);
         }
     }
@@ -178,29 +164,20 @@ class RenderTaskScheduler {
         for (unsigned n = 0; n != _count; ++n) {
             _threads.emplace_back([&, n] { run(n); });
         }
-
-        IsRunning = true;
     }
 
 public:
-    static bool IsRunning;
-
     static RenderTaskScheduler &instance()
     {
         static RenderTaskScheduler singleton;
         return singleton;
     }
 
-    ~RenderTaskScheduler() { stop(); }
-
-    void stop()
+    ~RenderTaskScheduler()
     {
-        if (IsRunning) {
-            IsRunning = false;
+        for (auto &e : _q) e.done();
 
-            for (auto &e : _q) e.done();
-            for (auto &e : _threads) e.join();
-        }
+        for (auto &e : _threads) e.join();
     }
 
     std::future<Surface> process(SharedRenderTask task)
@@ -223,32 +200,24 @@ public:
 #else
 class RenderTaskScheduler {
 public:
-    static bool IsRunning;
-
     static RenderTaskScheduler &instance()
     {
         static RenderTaskScheduler singleton;
         return singleton;
     }
 
-    void stop() {}
-
     std::future<Surface> process(SharedRenderTask task)
     {
-        auto result = task->playerImpl->render(task->frameNo, task->surface,
-                                               task->keepAspectRatio);
+        auto result = task->playerImpl->render(task->frameNo, task->surface, task->keepAspectRatio);
         task->sender.set_value(result);
         return std::move(task->receiver);
     }
 };
-
 #endif
-
-bool RenderTaskScheduler::IsRunning{false};
 
 std::future<Surface> AnimationImpl::renderAsync(size_t    frameNo,
                                                 Surface &&surface,
-                                                bool      keepAspectRatio)
+                                                bool keepAspectRatio)
 {
     if (!mTask) {
         mTask = std::make_shared<RenderTask>();
@@ -271,55 +240,38 @@ std::future<Surface> AnimationImpl::renderAsync(size_t    frameNo,
  */
 std::unique_ptr<Animation> Animation::loadFromData(
     std::string jsonData, const std::string &key,
-    const std::string &resourcePath, bool cachePolicy)
+    const std::string &resourcePath, bool cachePolicy,
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>
+        &colorReplacements, FitzModifier fitzModifier)
 {
     if (jsonData.empty()) {
         vWarning << "jason data is empty";
         return nullptr;
     }
 
-    auto composition = model::loadFromData(std::move(jsonData), key,
-                                           resourcePath, cachePolicy);
-    if (composition) {
+    LottieLoader loader;
+    if (loader.loadFromData(std::move(jsonData), key,
+                            (resourcePath.empty() ? " " : resourcePath),
+                            cachePolicy, colorReplacements, fitzModifier)) {
         auto animation = std::unique_ptr<Animation>(new Animation);
-        animation->d->init(std::move(composition));
-        return animation;
-    }
-
-    return nullptr;
-}
-
-std::unique_ptr<Animation> Animation::loadFromData(std::string jsonData,
-                                                   std::string resourcePath,
-                                                   ColorFilter filter)
-{
-    if (jsonData.empty()) {
-        vWarning << "jason data is empty";
-        return nullptr;
-    }
-
-    auto composition = model::loadFromData(
-        std::move(jsonData), std::move(resourcePath), std::move(filter));
-    if (composition) {
-        auto animation = std::unique_ptr<Animation>(new Animation);
-        animation->d->init(std::move(composition));
+        animation->d->init(loader.model());
         return animation;
     }
     return nullptr;
 }
 
-std::unique_ptr<Animation> Animation::loadFromFile(const std::string &path,
-                                                   bool cachePolicy)
+std::unique_ptr<Animation>
+Animation::loadFromFile(const std::string &path, bool cachePolicy)
 {
     if (path.empty()) {
         vWarning << "File path is empty";
         return nullptr;
     }
 
-    auto composition = model::loadFromFile(path, cachePolicy);
-    if (composition) {
+    LottieLoader loader;
+    if (loader.load(path, cachePolicy)) {
         auto animation = std::unique_ptr<Animation>(new Animation);
-        animation->d->init(std::move(composition));
+        animation->d->init(loader.model());
         return animation;
     }
     return nullptr;
@@ -359,14 +311,12 @@ const LOTLayerNode *Animation::renderTree(size_t frameNo, size_t width,
     return d->renderTree(frameNo, VSize(int(width), int(height)));
 }
 
-std::future<Surface> Animation::render(size_t frameNo, Surface surface,
-                                       bool keepAspectRatio)
+std::future<Surface> Animation::render(size_t frameNo, Surface surface, bool keepAspectRatio)
 {
     return d->renderAsync(frameNo, std::move(surface), keepAspectRatio);
 }
 
-void Animation::renderSync(size_t frameNo, Surface surface,
-                           bool keepAspectRatio)
+void Animation::renderSync(size_t frameNo, Surface surface, bool keepAspectRatio)
 {
     d->render(frameNo, surface, keepAspectRatio);
 }
@@ -374,11 +324,6 @@ void Animation::renderSync(size_t frameNo, Surface surface,
 const LayerInfoList &Animation::layers() const
 {
     return d->layerInfoList();
-}
-
-const MarkerList &Animation::markers() const
-{
-    return d->markers();
 }
 
 void Animation::setValue(Color_Type, Property prop, const std::string &keypath,
@@ -455,29 +400,6 @@ void Surface::setDrawRegion(size_t x, size_t y, size_t width, size_t height)
     mDrawArea.y = y;
     mDrawArea.w = width;
     mDrawArea.h = height;
-}
-
-namespace {
-void lottieShutdownRenderTaskScheduler()
-{
-    if (RenderTaskScheduler::IsRunning) {
-        RenderTaskScheduler::instance().stop();
-    }
-}
-}  // namespace
-
-// private apis exposed to c interface
-void lottie_init_impl()
-{
-    // do nothing for now.
-}
-
-extern void lottieShutdownRasterTaskScheduler();
-
-void lottie_shutdown_impl()
-{
-    lottieShutdownRenderTaskScheduler();
-    lottieShutdownRasterTaskScheduler();
 }
 
 #ifdef LOTTIE_LOGGING_SUPPORT

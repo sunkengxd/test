@@ -187,17 +187,17 @@ typedef struct SW_FT_Outline_Funcs_ {
 #define ONE_PIXEL (1L << PIXEL_BITS)
 #define PIXEL_MASK (-1L << PIXEL_BITS)
 #define TRUNC(x) ((TCoord)((x) >> PIXEL_BITS))
-#define SUBPIXELS(x) ((TPos)((unsigned long)(x) << PIXEL_BITS))
+#define SUBPIXELS(x) ((TPos)(x) << PIXEL_BITS)
 #define FLOOR(x) ((x) & -ONE_PIXEL)
 #define CEILING(x) (((x) + ONE_PIXEL - 1) & -ONE_PIXEL)
 #define ROUND(x) (((x) + ONE_PIXEL / 2) & -ONE_PIXEL)
 
 #if PIXEL_BITS >= 6
-#define UPSCALE(x)   ((TPos)((unsigned long)(x) << (PIXEL_BITS - 6)))
+#define UPSCALE(x) ((x) << (PIXEL_BITS - 6))
 #define DOWNSCALE(x) ((x) >> (PIXEL_BITS - 6))
 #else
-#define UPSCALE(x)   ((x) >> (6 - PIXEL_BITS))
-#define DOWNSCALE(x) ((TPos)((unsigned long)(x) << (6 - PIXEL_BITS)))
+#define UPSCALE(x) ((x) >> (6 - PIXEL_BITS))
+#define DOWNSCALE(x) ((x) << (6 - PIXEL_BITS))
 #endif
 
 /* Compute `dividend / divisor' and return both its quotient and     */
@@ -711,7 +711,9 @@ static void gray_render_conic(RAS_ARG_ const SW_FT_Vector* control,
             gray_split_conic(arc);
             arc += 2;
             top++;
-            if (top >= 32) return; // levels size is 32
+
+            if (top + 1 > 32) return;
+
             levels[top] = levels[top - 1] = level - 1;
             continue;
         }
@@ -754,62 +756,103 @@ static void gray_split_cubic(SW_FT_Vector* base)
     base[3].y = ( a + c ) >> 3;
 }
 
-
-static void
-gray_render_cubic(RAS_ARG_ const SW_FT_Vector* control1,
+static void gray_render_cubic(RAS_ARG_ const SW_FT_Vector* control1,
                               const SW_FT_Vector*          control2,
                               const SW_FT_Vector*          to)
 {
-    SW_FT_Vector* arc = ras.bez_stack;
+    SW_FT_Vector* arc;
+    TPos          min, max, y;
 
-    arc[0].x = UPSCALE( to->x );
-    arc[0].y = UPSCALE( to->y );
-    arc[1].x = UPSCALE( control2->x );
-    arc[1].y = UPSCALE( control2->y );
-    arc[2].x = UPSCALE( control1->x );
-    arc[2].y = UPSCALE( control1->y );
+    arc = ras.bez_stack;
+    arc[0].x = UPSCALE(to->x);
+    arc[0].y = UPSCALE(to->y);
+    arc[1].x = UPSCALE(control2->x);
+    arc[1].y = UPSCALE(control2->y);
+    arc[2].x = UPSCALE(control1->x);
+    arc[2].y = UPSCALE(control1->y);
     arc[3].x = ras.x;
     arc[3].y = ras.y;
 
-    /* short-cut the arc that crosses the current band */
-    if ( ( TRUNC( arc[0].y ) >= ras.max_ey &&
-           TRUNC( arc[1].y ) >= ras.max_ey &&
-           TRUNC( arc[2].y ) >= ras.max_ey &&
-           TRUNC( arc[3].y ) >= ras.max_ey ) ||
-         ( TRUNC( arc[0].y ) <  ras.min_ey &&
-           TRUNC( arc[1].y ) <  ras.min_ey &&
-           TRUNC( arc[2].y ) <  ras.min_ey &&
-           TRUNC( arc[3].y ) <  ras.min_ey ) )
-    {
-      ras.x = arc[0].x;
-      ras.y = arc[0].y;
-      return;
-    }
+    /* Short-cut the arc that crosses the current band. */
+    min = max = arc[0].y;
 
-    for (;;)
-    {
-      /* with each split, control points quickly converge towards  */
-      /* chord trisection points and the vanishing distances below */
-      /* indicate when the segment is flat enough to draw          */
-      if ( SW_FT_ABS( 2 * arc[0].x - 3 * arc[1].x + arc[3].x ) > ONE_PIXEL / 2 ||
-           SW_FT_ABS( 2 * arc[0].y - 3 * arc[1].y + arc[3].y ) > ONE_PIXEL / 2 ||
-           SW_FT_ABS( arc[0].x - 3 * arc[2].x + 2 * arc[3].x ) > ONE_PIXEL / 2 ||
-           SW_FT_ABS( arc[0].y - 3 * arc[2].y + 2 * arc[3].y ) > ONE_PIXEL / 2 )
-        goto Split;
+    y = arc[1].y;
+    if (y < min) min = y;
+    if (y > max) max = y;
 
-      gray_render_line( RAS_VAR_ arc[0].x, arc[0].y );
+    y = arc[2].y;
+    if (y < min) min = y;
+    if (y > max) max = y;
 
-      if ( arc == ras.bez_stack )
-        return;
+    y = arc[3].y;
+    if (y < min) min = y;
+    if (y > max) max = y;
 
-      arc -= 3;
-      continue;
+    if (TRUNC(min) >= ras.max_ey || TRUNC(max) < ras.min_ey) goto Draw;
+
+    for (;;) {
+        /* Decide whether to split or draw. See `Rapid Termination          */
+        /* Evaluation for Recursive Subdivision of Bezier Curves' by Thomas */
+        /* F. Hain, at                                                      */
+        /* http://www.cis.southalabama.edu/~hain/general/Publications/Bezier/Camera-ready%20CISST02%202.pdf
+         */
+
+        {
+            TPos dx, dy, dx_, dy_;
+            TPos dx1, dy1, dx2, dy2;
+            TPos L, s, s_limit;
+
+            /* dx and dy are x and y components of the P0-P3 chord vector. */
+            dx = dx_ = arc[3].x - arc[0].x;
+            dy = dy_ = arc[3].y - arc[0].y;
+
+            L = SW_FT_HYPOT(dx_, dy_);
+
+            /* Avoid possible arithmetic overflow below by splitting. */
+            if (L > 32767) goto Split;
+
+            /* Max deviation may be as much as (s/L) * 3/4 (if Hain's v = 1). */
+            s_limit = L * (TPos)(ONE_PIXEL / 6);
+
+            /* s is L * the perpendicular distance from P1 to the line P0-P3. */
+            dx1 = arc[1].x - arc[0].x;
+            dy1 = arc[1].y - arc[0].y;
+            s = SW_FT_ABS(dy * dx1 - dx * dy1);
+
+            if (s > s_limit) goto Split;
+
+            /* s is L * the perpendicular distance from P2 to the line P0-P3. */
+            dx2 = arc[2].x - arc[0].x;
+            dy2 = arc[2].y - arc[0].y;
+            s = SW_FT_ABS(dy * dx2 - dx * dy2);
+
+            if (s > s_limit) goto Split;
+
+            /* Split super curvy segments where the off points are so far
+               from the chord that the angles P0-P1-P3 or P0-P2-P3 become
+               acute as detected by appropriate dot products. */
+            if (dx1 * (dx1 - dx) + dy1 * (dy1 - dy) > 0 ||
+                dx2 * (dx2 - dx) + dy2 * (dy2 - dy) > 0)
+                goto Split;
+
+            /* No reason to split. */
+            goto Draw;
+        }
 
     Split:
-      if ( arc - ras.bez_stack >= 31 * 3 )
-        return; // bez_stack size is 32*3+1
-      gray_split_cubic( arc );
-      arc += 3;
+        if (arc + 7 > ras.bez_stack + 32 * 3 + 1) return;
+
+        gray_split_cubic(arc);
+        arc += 3;
+
+        continue;
+
+    Draw:
+        gray_render_line(RAS_VAR_ arc[0].x, arc[0].y);
+
+        if (arc == ras.bez_stack) return;
+
+        arc -= 3;
     }
 }
 
@@ -883,8 +926,8 @@ static void gray_hline(RAS_ARG_ TCoord x, TCoord y, TPos area, TCoord acount)
     /* SW_FT_Span.x is a 16-bit short, so limit our coordinates appropriately */
     if (x >= 32767) x = 32767;
 
-    /* SW_FT_Span.y is a 16-bit short, so limit our coordinates appropriately */
-    if (y >= 32767) y = 32767;
+    /* SW_FT_Span.y is an integer, so limit our coordinates appropriately */
+    if (y >= SW_FT_INT_MAX) y = SW_FT_INT_MAX;
 
     if (coverage) {
         SW_FT_Span* span;
@@ -1018,7 +1061,7 @@ static int SW_FT_Outline_Decompose(const SW_FT_Outline*       outline,
                                    void*                      user)
 {
 #undef SCALED
-#define SCALED(x) ((TPos)((unsigned long)(x) << shift) - delta)
+#define SCALED(x) (((x) << shift) - delta)
 
     SW_FT_Vector v_last;
     SW_FT_Vector v_control;

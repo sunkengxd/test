@@ -1,13 +1,12 @@
 #include "vimageloader.h"
 #include "config.h"
 #include "vdebug.h"
-#include <cstring>
-
-#ifdef _WIN32
-# include <windows.h>
+#ifndef _WIN32
+#include <dlfcn.h>
 #else
-# include <dlfcn.h>
-#endif  // _WIN32
+#include <windows.h>
+#endif
+#include <cstring>
 
 using lottie_image_load_f = unsigned char *(*)(const char *filename, int *x,
                                                int *y, int *comp, int req_comp);
@@ -20,12 +19,32 @@ using lottie_image_free_f = void (*)(unsigned char *);
 extern "C" {
 #endif
 
+#ifdef LOTTIE_IMAGE_MODULE_DISABLED
+
+unsigned char *lottie_image_load(char const *filename, int *x, int *y,
+                                 int *comp, int req_comp)
+{
+    return nullptr;
+}
+unsigned char *lottie_image_load_from_data(const char *imageData, int len,
+                                           int *x, int *y, int *comp,
+                                           int req_comp)
+{
+    return nullptr;
+}
+
+void lottie_image_free(unsigned char *data) {}
+
+#else
+
 extern unsigned char *lottie_image_load(char const *filename, int *x, int *y,
                                         int *comp, int req_comp);
 extern unsigned char *lottie_image_load_from_data(const char *imageData,
                                                   int len, int *x, int *y,
                                                   int *comp, int req_comp);
 extern void           lottie_image_free(unsigned char *data);
+
+#endif
 
 #ifdef __cplusplus
 }
@@ -37,11 +56,11 @@ struct VImageLoader::Impl {
     lottie_image_load_data_f imageFromData{nullptr};
 
 #ifdef LOTTIE_IMAGE_MODULE_SUPPORT
-# ifdef _WIN32
+#ifdef _WIN32
     HMODULE dl_handle{nullptr};
     bool    moduleLoad()
     {
-        dl_handle = LoadLibraryA(LOTTIE_IMAGE_MODULE_PLUGIN);
+        dl_handle = LoadLibraryA("librlottie-image-loader.dll");
         return (dl_handle == nullptr);
     }
     void moduleFree()
@@ -57,7 +76,7 @@ struct VImageLoader::Impl {
         imageFromData = reinterpret_cast<lottie_image_load_data_f>(
                         GetProcAddress(dl_handle, "lottie_image_load_from_data"));
     }
-# else  // _WIN32
+#else
     void *dl_handle{nullptr};
     void  init()
     {
@@ -73,13 +92,22 @@ struct VImageLoader::Impl {
     {
         if (dl_handle) dlclose(dl_handle);
     }
+#ifdef __APPLE__
     bool moduleLoad()
     {
-        dl_handle = dlopen(LOTTIE_IMAGE_MODULE_PLUGIN, RTLD_LAZY);
+        dl_handle = dlopen("librlottie-image-loader.dylib", RTLD_LAZY);
         return (dl_handle == nullptr);
     }
-# endif  // _WIN32
-#else  // LOTTIE_IMAGE_MODULE_SUPPORT
+#else
+    bool moduleLoad()
+    {
+        dl_handle = dlopen("librlottie-image-loader.so", RTLD_LAZY);
+        return (dl_handle == nullptr);
+    }
+#endif
+#endif
+#else
+    void *dl_handle{nullptr};
     void  init()
     {
         imageLoad = lottie_image_load;
@@ -88,7 +116,7 @@ struct VImageLoader::Impl {
     }
     void moduleFree() {}
     bool moduleLoad() { return false; }
-#endif  // LOTTIE_IMAGE_MODULE_SUPPORT
+#endif
 
     Impl()
     {
@@ -117,25 +145,15 @@ struct VImageLoader::Impl {
     VBitmap createBitmap(unsigned char *data, int width, int height,
                          int channel)
     {
-        if (width <= 0 || height <= 0) {
-            imageFree(data);
-            return VBitmap();
-        }
-
-        VBitmap result = VBitmap(width, height, VBitmap::Format::ARGB32_Premultiplied);
-
-        if (!result.data() || result.width() != static_cast<size_t>(width) ||
-            result.height() != static_cast<size_t>(height) ||
-            result.stride() != static_cast<size_t>(width) * 4) {
-            imageFree(data);
-            return VBitmap();
-        }
-
         // premultiply alpha
         if (channel == 4)
             convertToBGRAPremul(data, width, height);
         else
             convertToBGRA(data, width, height);
+
+        // create a bitmap of same size.
+        VBitmap result =
+            VBitmap(width, height, VBitmap::Format::ARGB32_Premultiplied);
 
         // copy the data to bitmap buffer
         memcpy(result.data(), data, width * height * 4);

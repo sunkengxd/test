@@ -36,9 +36,10 @@ struct ReactionChip: View {
 
     @Environment(\.mediaLoader) private var loader
     @Environment(\.playbackPolicy) private var policy
+    @Environment(\.displayScale) private var displayScale
     @State private var animations: ReactionAnimations?
-    /// Non-nil while the activate/effect animation plays.
-    @State private var celebration: UUID?
+    /// Set while the activate/effect animations play (already decoded when set).
+    @State private var celebration: PreparedCelebration?
     /// The static icon steps aside while the activate animation plays in its place.
     @State private var iconHidden = false
     @State private var pop = 0
@@ -73,16 +74,16 @@ struct ReactionChip: View {
                         }
                     }
                     .overlay {
-                        if let celebration, let animations {
-                            ReactionCelebration(animations: animations, size: glyphSize, onActivateFinished: {
+                        if let celebration {
+                            ReactionCelebration(celebration: celebration, size: glyphSize, onActivateFinished: {
                                 // Telegram's activate animation ends by shrinking away: the icon springs back
                                 // into the chip as it does, while the effect plays out.
                                 withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) { iconHidden = false }
                             }, onFinished: {
-                                if self.celebration == celebration { self.celebration = nil }
+                                if self.celebration?.id == celebration.id { self.celebration = nil }
                                 if iconHidden { withAnimation(.spring(response: 0.32, dampingFraction: 0.55)) { iconHidden = false } }
                             })
-                            .id(celebration)
+                            .id(celebration.id)
                         }
                     }
                 Text(CountFormat.compact(reaction.count))
@@ -134,45 +135,64 @@ struct ReactionChip: View {
         celebrate()
     }
 
-    /// Telegram's animation when the reaction has one; a springy pop otherwise. Never nothing.
+    /// Telegram's animation when the reaction has one; a springy pop otherwise. Never nothing, and
+    /// never a blank chip: the icon only steps aside once the animation is decoded and ready.
     private func celebrate() {
         guard !isStarting, celebration == nil else { return }
         guard policy.canAnimateStickers else { pop += 1; return }
-        if let animations {
-            play(animations)
-            return
-        }
-        // Chips added by the picker or a double-tap appear before their assets have loaded: give
-        // them a moment, then fall back to the pop rather than leave the reaction unacknowledged.
         isStarting = true
         let kind = reaction.kind
+        let size = glyphSize
+        let scale = displayScale
+        let known = animations
+        let loader = self.loader
         Task {
             defer { isStarting = false }
-            let loaded = await withTaskGroup(of: ReactionAnimations?.self) { group -> ReactionAnimations? in
-                group.addTask { await loader.reactionAnimations(kind) }
-                group.addTask { try? await Task.sleep(for: .milliseconds(600)); return nil }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                return first
+            // Chips added by the picker or a double-tap appear before their assets have loaded.
+            var assets = known
+            if assets == nil {
+                assets = await withTimeout(.milliseconds(600)) { await loader.reactionAnimations(kind) }
             }
-            if let loaded { animations = loaded; play(loaded) } else { pop += 1 }
+            if let assets { animations = assets }
+            guard let assets, assets.activate != nil || assets.effect != nil else { pop += 1; return }
+
+            async let activate = prepare(assets.activate, points: size * 1.8, scale: scale)
+            async let effect = prepare(assets.effect, points: size * 5, scale: scale)
+            let prepared = PreparedCelebration(activate: await activate, effect: await effect)
+            guard prepared.activate != nil || prepared.effect != nil else { pop += 1; return }
+            if prepared.activate != nil { iconHidden = true } else { pop += 1 }
+            celebration = prepared
         }
     }
 
-    private func play(_ animations: ReactionAnimations) {
-        guard animations.activate != nil || animations.effect != nil else {
-            pop += 1
-            return
-        }
-        if animations.activate != nil { iconHidden = true } else { pop += 1 }
-        celebration = UUID()
+    private func prepare(_ sticker: StickerMedia?, points: CGFloat, scale: CGFloat) async -> SharedAnimation? {
+        guard let sticker else { return nil }
+        return await StickerAnimationLoader.prepareOneShot(for: sticker, points: points, scale: scale,
+                                                           loader: loader, timeout: .milliseconds(900))
     }
+}
+
+private func withTimeout<T: Sendable>(_ timeout: Duration, _ operation: @escaping @Sendable () async -> T?) async -> T? {
+    await withTaskGroup(of: T?.self) { group in
+        group.addTask { await operation() }
+        group.addTask { try? await Task.sleep(for: timeout); return nil }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
+}
+
+/// Decoded, ready-to-play animations for one reaction moment.
+struct PreparedCelebration {
+    let id = UUID()
+    let activate: SharedAnimation?
+    let effect: SharedAnimation?
 }
 
 /// Telegram's reaction moment: the activate animation plays over the icon while the effect
 /// animation bursts around it.
 struct ReactionCelebration: View {
-    let animations: ReactionAnimations
+    let celebration: PreparedCelebration
     let size: CGFloat
     let onActivateFinished: () -> Void
     let onFinished: () -> Void
@@ -182,12 +202,12 @@ struct ReactionCelebration: View {
 
     var body: some View {
         ZStack {
-            if let effect = animations.effect, !effectDone {
-                OneShotStickerView(sticker: effect) { effectDone = true; finishIfDone() }
+            if let effect = celebration.effect, !effectDone {
+                PreparedOneShotView(animation: effect) { effectDone = true; finishIfDone() }
                     .frame(width: size * 5, height: size * 5)
             }
-            if let activate = animations.activate, !activateDone {
-                OneShotStickerView(sticker: activate) {
+            if let activate = celebration.activate, !activateDone {
+                PreparedOneShotView(animation: activate) {
                     withAnimation(.easeOut(duration: 0.15)) { activateDone = true }
                     onActivateFinished()
                     finishIfDone()
@@ -199,14 +219,14 @@ struct ReactionCelebration: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task {
-            // Never leave the chip without its icon if an animation fails to load.
-            try? await Task.sleep(for: .seconds(4))
+            // Safety net: never leave the chip without its icon.
+            try? await Task.sleep(for: .seconds(5))
             onFinished()
         }
     }
 
     private func finishIfDone() {
-        if (animations.effect == nil || effectDone) && (animations.activate == nil || activateDone) { onFinished() }
+        if (celebration.effect == nil || effectDone) && (celebration.activate == nil || activateDone) { onFinished() }
     }
 }
 

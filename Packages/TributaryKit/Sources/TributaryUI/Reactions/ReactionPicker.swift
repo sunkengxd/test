@@ -57,32 +57,39 @@ public struct ReactionPicker: View {
     }
 }
 
-/// A reaction in the picker: plays Telegram's appear animation once (staggered across the grid),
-/// then rests on the static icon.
+/// A reaction in the picker: shows the static icon right away, and plays Telegram's appear
+/// animation (staggered across the grid) only once it's decoded, so icons never blank out while
+/// dozens of animation files download.
 private struct PickerReaction: View {
     let kind: ReactionKind
     let delay: Double
 
     @Environment(\.mediaLoader) private var loader
     @Environment(\.playbackPolicy) private var policy
+    @Environment(\.displayScale) private var displayScale
     @State private var animations: ReactionAnimations?
-    @State private var isAppearing = false
+    @State private var appear: SharedAnimation?
 
     var body: some View {
         ZStack {
             ReactionGlyph(kind: kind, size: 30, animations: animations)
-                .opacity(isAppearing ? 0 : 1)
-            if isAppearing, let appear = animations?.appear {
-                OneShotStickerView(sticker: appear) { isAppearing = false }
-                    .frame(width: 30, height: 30)
+                .opacity(appear == nil ? 1 : 0)
+            if let appear {
+                PreparedOneShotView(animation: appear) {
+                    withAnimation(.easeOut(duration: 0.12)) { self.appear = nil }
+                }
+                .frame(width: 30, height: 30)
             }
         }
+        // Loaded once per cell; redraws don't restart it.
         .task(id: kind) {
+            guard animations == nil else { return }
             let loaded = await loader.reactionAnimations(kind)
             animations = loaded
-            guard loaded?.appear != nil, policy.canAnimateStickers else { return }
+            guard let sticker = loaded?.appear, policy.canAnimateStickers else { return }
             try? await Task.sleep(for: .seconds(delay))
-            isAppearing = true
+            appear = await StickerAnimationLoader.prepareOneShot(for: sticker, points: 30, scale: displayScale,
+                                                                 loader: loader, timeout: .seconds(1.5))
         }
     }
 }

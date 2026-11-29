@@ -1,23 +1,19 @@
-/*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+/* 
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ * 
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ * 
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ * 
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #ifndef VGLOBAL_H
@@ -29,6 +25,9 @@
 #include <type_traits>
 #include <utility>
 
+using uint   = uint32_t;
+using ushort = uint16_t;
+using uchar  = uint8_t;
 
 #if !defined(V_NAMESPACE)
 
@@ -71,17 +70,46 @@
 #define VECTOR_FALLTHROUGH
 #endif
 
-#ifdef LOTTIE_THREAD_SUPPORT
-#define vthread_local thread_local
-#else
-#define vthread_local
-#endif
+#include <atomic>
+class RefCount {
+public:
+    explicit RefCount(int i) : atomic(i) {}
+    inline bool ref()
+    {
+        int count = atomic.load();
+        if (count == 0)  // !isSharable
+            return false;
+        if (count != -1)  // !isStatic
+            atomic.fetch_add(1);
+        return true;
+    }
+    inline bool deref()
+    {
+        int count = atomic.load();
+        if (count == 0)  // !isSharable
+            return false;
+        if (count == -1)  // isStatic
+            return true;
+        atomic.fetch_sub(1);
+        return (--count == 0);
+    }
+    bool isShared() const
+    {
+        int count = atomic.load();
+        return (count != 1) && (count != 0);
+    }
+    bool isStatic() const
+    {
+        // Persistent object, never deleted
+        int count = atomic.load();
+        return count == -1;
+    }
+    inline int count() const { return atomic; }
+    void       setOwned() { atomic.store(1); }
 
-#if defined(_MSC_VER)
-    #define V_ALWAYS_INLINE __forceinline
-#else
-    #define V_ALWAYS_INLINE __attribute__((always_inline))
-#endif
+private:
+    std::atomic<int> atomic;
+};
 
 template <typename T>
 V_CONSTEXPR inline const T &vMin(const T &a, const T &b)
@@ -119,13 +147,10 @@ public:
     explicit constexpr inline vFlagHelper(int ai) noexcept : i(ai) {}
     constexpr inline operator int() const noexcept { return i; }
 
-    explicit constexpr inline vFlagHelper(uint32_t ai) noexcept : i(int(ai)) {}
+    explicit constexpr inline vFlagHelper(uint ai) noexcept : i(int(ai)) {}
     explicit constexpr inline vFlagHelper(short ai) noexcept : i(int(ai)) {}
-    explicit constexpr inline vFlagHelper(uint16_t ai) noexcept
-        : i(int(uint32_t(ai)))
-    {
-    }
-    constexpr inline operator uint32_t() const noexcept { return uint32_t(i); }
+    explicit constexpr inline vFlagHelper(ushort ai) noexcept : i(int(uint(ai))) {}
+    constexpr inline operator uint() const noexcept { return uint(i); }
 };
 
 template <typename Enum>
@@ -139,7 +164,7 @@ public:
 
     using Int = typename std::conditional<
         std::is_unsigned<typename std::underlying_type<Enum>::type>::value,
-        uint32_t, signed int>::type;
+        unsigned int, signed int>::type;
 
     using  enum_type = Enum;
     // compiler-generated copy/move ctor/assignment operators are fine!
@@ -153,7 +178,7 @@ public:
         i &= mask;
         return *this;
     }
-    inline vFlag &operator&=(uint32_t mask) noexcept
+    inline vFlag &operator&=(uint mask) noexcept
     {
         i &= mask;
         return *this;
@@ -206,7 +231,7 @@ public:
     {
         return vFlag(vFlagHelper(i & mask));
     }
-    constexpr inline vFlag operator&(uint32_t mask) const noexcept
+    constexpr inline vFlag operator&(uint mask) const noexcept
     {
         return vFlag(vFlagHelper(i & mask));
     }
@@ -236,60 +261,48 @@ public:
 class VColor {
 public:
     VColor() = default;
-    explicit VColor(uint8_t red, uint8_t green, uint8_t blue,
-                    uint8_t alpha = 255) noexcept
-        : a(alpha), r(red), g(green), b(blue)
-    {
-    }
-    inline uint8_t red() const noexcept { return r; }
-    inline uint8_t green() const noexcept { return g; }
-    inline uint8_t blue() const noexcept { return b; }
-    inline uint8_t alpha() const noexcept { return a; }
-    inline void    setRed(uint8_t red) noexcept { r = red; }
-    inline void    setGreen(uint8_t green) noexcept { g = green; }
-    inline void    setBlue(uint8_t blue) noexcept { b = blue; }
-    inline void    setAlpha(uint8_t alpha) noexcept { a = alpha; }
+    explicit VColor(uchar red, uchar green, uchar blue, uchar alpha = 255) noexcept
+        :a(alpha), r(red), g(green), b(blue){}
+    inline uchar  red() const noexcept { return r; }
+    inline uchar  green() const noexcept { return g; }
+    inline uchar  blue() const noexcept { return b; }
+    inline uchar  alpha() const noexcept { return a; }
+    inline void setRed(uchar red) noexcept { r = red; }
+    inline void setGreen(uchar green) noexcept { g = green; }
+    inline void setBlue(uchar blue) noexcept { b = blue; }
+    inline void setAlpha(uchar alpha) noexcept { a = alpha; }
     inline bool isOpaque() const { return a == 255; }
-    inline bool isTransparent() const { return a == 0; }
     inline bool operator==(const VColor &o) const
     {
         return ((a == o.a) && (r == o.r) && (g == o.g) && (b == o.b));
     }
-    uint32_t premulARGB() const
+    uint premulARGB() const
     {
         int pr = (r * a) / 255;
         int pg = (g * a) / 255;
         int pb = (b * a) / 255;
-        return uint32_t((a << 24) | (pr << 16) | (pg << 8) | (pb));
+        return uint((a << 24) | (pr << 16) | (pg << 8) | (pb));
     }
 
-    uint32_t premulARGB(float opacity) const
+    uint premulARGB(float opacity) const
     {
         int alpha = int(a * opacity);
         int pr = (r * alpha) / 255;
         int pg = (g * alpha) / 255;
         int pb = (b * alpha) / 255;
-        return uint32_t((alpha << 24) | (pr << 16) | (pg << 8) | (pb));
+        return uint((alpha << 24) | (pr << 16) | (pg << 8) | (pb));
     }
 
 public:
-    uint8_t a{0};
-    uint8_t r{0};
-    uint8_t g{0};
-    uint8_t b{0};
+    uchar a{0};
+    uchar r{0};
+    uchar g{0};
+    uchar b{0};
 };
 
 enum class FillRule: unsigned char { EvenOdd, Winding };
 enum class JoinStyle: unsigned char { Miter, Bevel, Round };
 enum class CapStyle: unsigned char { Flat, Square, Round };
-
-enum class BlendMode {
-    Src,
-    SrcOver,
-    DestIn,
-    DestOut,
-    Last,
-};
 
 #ifndef V_CONSTRUCTOR_FUNCTION
 #define V_CONSTRUCTOR_FUNCTION0(AFUNC)            \

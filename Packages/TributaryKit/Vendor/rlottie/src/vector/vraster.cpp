@@ -1,24 +1,21 @@
 /*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
+
 #include "vraster.h"
 #include <climits>
 #include <cstring>
@@ -78,7 +75,7 @@ public:
     SW_FT_Fixed             ftMiterLimit;
     dyn_array<SW_FT_Vector> mPointMemory{100};
     dyn_array<char>         mTagMemory{100};
-    dyn_array<int>          mContourMemory{10};
+    dyn_array<short>        mContourMemory{10};
     dyn_array<char>         mContourFlagMemory{10};
 };
 
@@ -278,27 +275,18 @@ public:
         }
         _cv.notify_one();
     }
-    void wait()
-    {
-        if (!_pending) return;
-
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            while (!_ready) _cv.wait(lock);
-        }
-
-        _pending = false;
-    }
-
     VRle &get()
     {
-        wait();
+        if (!_pending) return _rle;
+
+        std::unique_lock<std::mutex> lock(_mutex);
+        while (!_ready) _cv.wait(lock);
+        _pending = false;
         return _rle;
     }
 
     void reset()
     {
-        wait();
         _ready = false;
         _pending = true;
     }
@@ -380,7 +368,7 @@ struct VRleTask {
             outRef.convert(mPath);
             outRef.convert(mCap, mJoin, mStrokeWidth, mMiterLimit);
 
-            uint32_t points, contors;
+            uint points, contors;
 
             SW_FT_Stroker_Set(stroker, outRef.ftWidth, outRef.ftCap,
                               outRef.ftJoin, outRef.ftMiterLimit);
@@ -420,11 +408,6 @@ using VTask = std::shared_ptr<VRleTask>;
 #include <thread>
 #include "vtaskqueue.h"
 
-#ifdef __linux__
-#include <pthread.h>
-#include <sstream>
-#endif
-
 class RleTaskScheduler {
     const unsigned                _count{std::thread::hardware_concurrency()};
     std::vector<std::thread>      _threads;
@@ -440,19 +423,12 @@ class RleTaskScheduler {
         SW_FT_Stroker stroker;
         SW_FT_Stroker_New(&stroker);
 
-        // Create Thread Name for Debugging (Linux)
-#ifdef __linux__
-        std::ostringstream nameStream;
-        nameStream << "lottie-tsk-" << i;
-        pthread_setname_np(pthread_self(), nameStream.str().c_str());
-#endif
-
         // Task Loop
         VTask task;
         while (true) {
             bool success = false;
 
-            for (unsigned n = 0; n != _count * 2; ++n) {
+            for (unsigned n = 0; n != _count * 32; ++n) {
                 if (_q[(i + n) % _count].try_pop(task)) {
                     success = true;
                     break;
@@ -473,29 +449,20 @@ class RleTaskScheduler {
         for (unsigned n = 0; n != _count; ++n) {
             _threads.emplace_back([&, n] { run(n); });
         }
-
-        IsRunning = true;
     }
 
 public:
-    static bool IsRunning;
-
     static RleTaskScheduler &instance()
     {
         static RleTaskScheduler singleton;
         return singleton;
     }
 
-    ~RleTaskScheduler() { stop(); }
-
-    void stop()
+    ~RleTaskScheduler()
     {
-        if (IsRunning) {
-            IsRunning = false;
+        for (auto &e : _q) e.done();
 
-            for (auto &e : _q) e.done();
-            for (auto &e : _threads) e.join();
-        }
+        for (auto &e : _threads) e.join();
     }
 
     void process(VTask task)
@@ -516,29 +483,43 @@ public:
 
 class RleTaskScheduler {
 public:
+#ifndef LOTTIE_THREAD_SAFE
     FTOutline     outlineRef{};
     SW_FT_Stroker stroker;
+#endif
 
 public:
-    static bool IsRunning;
-
     static RleTaskScheduler &instance()
     {
         static RleTaskScheduler singleton;
         return singleton;
     }
 
-    void stop() {}
+    RleTaskScheduler() {
+#ifndef LOTTIE_THREAD_SAFE
+        SW_FT_Stroker_New(&stroker);
+#endif
+    }
 
-    RleTaskScheduler() { SW_FT_Stroker_New(&stroker); }
+    ~RleTaskScheduler() {
+#ifndef LOTTIE_THREAD_SAFE
+        SW_FT_Stroker_Done(stroker);
+#endif
+    }
 
-    ~RleTaskScheduler() { SW_FT_Stroker_Done(stroker); }
-
-    void process(VTask task) { (*task)(outlineRef, stroker); }
+    void process(VTask task) {
+#ifdef LOTTIE_THREAD_SAFE
+        FTOutline     outlineRef{};
+        SW_FT_Stroker stroker;
+        SW_FT_Stroker_New(&stroker);
+#endif
+        (*task)(outlineRef, stroker);
+#ifdef LOTTIE_THREAD_SAFE
+        SW_FT_Stroker_Done(stroker);
+#endif
+    }
 };
 #endif
-
-bool RleTaskScheduler::IsRunning{false};
 
 struct VRasterizer::VRasterizerImpl {
     VRleTask mTask;
@@ -585,13 +566,6 @@ void VRasterizer::rasterize(VPath path, CapStyle cap, JoinStyle join,
     }
     d->task().update(std::move(path), cap, join, width, miterLimit, clip);
     updateRequest();
-}
-
-void lottieShutdownRasterTaskScheduler()
-{
-    if (RleTaskScheduler::IsRunning) {
-        RleTaskScheduler::instance().stop();
-    }
 }
 
 V_END_NAMESPACE

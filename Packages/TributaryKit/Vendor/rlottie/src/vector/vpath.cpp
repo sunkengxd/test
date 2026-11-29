@@ -1,27 +1,23 @@
 /*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
+
 #include "vpath.h"
 #include <cassert>
-#include <cmath>
 #include <iterator>
 #include <vector>
 #include "vbezier.h"
@@ -220,12 +216,12 @@ void VPath::VPathData::addOval(const VRectF &rect, VPath::Direction dir)
 
 void VPath::VPathData::addRect(const VRectF &rect, VPath::Direction dir)
 {
+    if (rect.empty()) return;
+
     float x = rect.x();
     float y = rect.y();
     float w = rect.width();
     float h = rect.height();
-
-    if (vCompare(w, 0.f) && vCompare(h, 0.f)) return;
 
     reserve(5, 6);  // 1Move + 4Line + 1Close
     if (dir == VPath::Direction::CW) {
@@ -513,14 +509,32 @@ static VPointF curvesForArc(const VRectF &rect, float startAngle,
     return startPoint;
 }
 
+/*
+ * The point count of a polystar/polygon comes straight from the animation data
+ * and is used both as an allocation size and as a loop bound. A NaN, an
+ * infinity or a value such as 1e38 makes the float -> size_t conversion of the
+ * vertex count undefined (it saturates to SIZE_MAX here), after which reserve()
+ * either throws std::length_error or, when the count wraps back to a small
+ * number, the vertex loop runs ~SIZE_MAX times and exhausts memory. Reject the
+ * counts that cannot describe a shape and cap the rest well above anything a
+ * real design uses, while staying cheap to rasterize.
+ */
+static constexpr float POLYSTAR_MAX_POINTS = 1000.0f;
+
+static bool clampPolystarPointCount(float &points)
+{
+    if (!(points >= 1.0f)) return false;  // also rejects NaN
+    if (points > POLYSTAR_MAX_POINTS) points = POLYSTAR_MAX_POINTS;
+    return true;
+}
+
 void VPath::VPathData::addPolystar(float points, float innerRadius,
                                    float outerRadius, float innerRoundness,
                                    float outerRoundness, float startAngle,
                                    float cx, float cy, VPath::Direction dir)
 {
-    constexpr float    MAX_POLY_POINTS = 1024.0f;
-    if (!std::isfinite(points) || points < 1.0f) return;
-    if (points > MAX_POLY_POINTS) points = MAX_POLY_POINTS;
+    if (!clampPolystarPointCount(points)) return;
+
     const static float POLYSTAR_MAGIC_NUMBER = 0.47829f / 0.28f;
     float              currentAngle = (startAngle - 90.0f) * K_PI / 180.0f;
     float              x;
@@ -625,10 +639,9 @@ void VPath::VPathData::addPolygon(float points, float radius, float roundness,
                                   float startAngle, float cx, float cy,
                                   VPath::Direction dir)
 {
+    if (!clampPolystarPointCount(points)) return;
+
     // TODO: Need to support floating point number for number of points
-    constexpr float    MAX_POLY_POINTS = 1024.0f;
-    if (!std::isfinite(points) || points < 1.0f) return;
-    if (points > MAX_POLY_POINTS) points = MAX_POLY_POINTS;
     const static float POLYGON_MAGIC_NUMBER = 0.25;
     float              currentAngle = (startAngle - 90.0f) * K_PI / 180.0f;
     float              x;
@@ -686,7 +699,7 @@ void VPath::VPathData::addPolygon(float points, float radius, float roundness,
     close();
 }
 
-void VPath::VPathData::addPath(const VPathData &path, const VMatrix *m)
+void VPath::VPathData::addPath(const VPathData &path)
 {
     size_t segment = path.segments();
 
@@ -697,15 +710,8 @@ void VPath::VPathData::addPath(const VPathData &path, const VMatrix *m)
     if (m_elements.capacity() < m_elements.size() + path.m_elements.size())
         m_elements.reserve(m_elements.size() + path.m_elements.size());
 
-    if (m) {
-        for (const auto &i : path.m_points) {
-            m_points.push_back(m->map(i));
-        }
-    } else {
-        std::copy(path.m_points.begin(), path.m_points.end(),
-                  back_inserter(m_points));
-    }
-
+    std::copy(path.m_points.begin(), path.m_points.end(),
+              back_inserter(m_points));
     std::copy(path.m_elements.begin(), path.m_elements.end(),
               back_inserter(m_elements));
 

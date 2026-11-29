@@ -1,23 +1,19 @@
-/*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+/* 
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ * 
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ * 
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ * 
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #ifndef _RLOTTIE_CAPI_H_
@@ -25,7 +21,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "rlottiecommon.h"
+#include <rlottiecommon.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,42 +37,10 @@ typedef enum {
     LOTTIE_ANIMATION_PROPERTY_TR_POSITION,    /*!< Transform Position property of Layer and Group object , value type is int */
     LOTTIE_ANIMATION_PROPERTY_TR_SCALE,       /*!< Transform Scale property of Layer and Group object , value type is float range[0 ..100] */
     LOTTIE_ANIMATION_PROPERTY_TR_ROTATION,    /*!< Transform Scale property of Layer and Group object , value type is float. range[0 .. 360] in degrees*/
-    LOTTIE_ANIMATION_PROPERTY_TR_OPACITY,      /*!< Transform Opacity property of Layer and Group object , value type is float [ 0 .. 100] */
-    LOTTIE_ANIMATION_PROPERTY_TRIM_PATH_START, /*!< Trim Path Start property of Shape object , value type is float [0 .. 100] */
-    LOTTIE_ANIMATION_PROPERTY_TRIM_PATH_END    /*!< Trim Path End property of Shape object , value type is float [0 .. 100] */
+    LOTTIE_ANIMATION_PROPERTY_TR_OPACITY      /*!< Transform Opacity property of Layer and Group object , value type is float [ 0 .. 100] */
 }Lottie_Animation_Property;
 
 typedef struct Lottie_Animation_S Lottie_Animation;
-
-/**
- *  @brief Runs lottie initialization code when rlottie library is loaded
- * dynamically.
- *
- *
- * This api should be called before any other api when rlottie library
- * is loaded using dlopen() or equivalent.
- *
- *  @see lottie_shutdown()
- *
- *  @ingroup Lottie_Animation
- *  @internal
- */
-RLOTTIE_API void lottie_init(void);
-
-/**
- *  @brief Runs lottie teardown code when rlottie library  is loaded
- * dynamically.
- *
- * This api should be called before unloading the rlottie library for
- * proper cleanup of the resource without doing so will result in undefined
- * behaviour.
- *
- *  @see lottie_init()
- *
- *  @ingroup Lottie_Animation
- *  @internal
- */
-RLOTTIE_API void lottie_shutdown(void);
 
 /**
  *  @brief Constructs an animation object from file path.
@@ -91,7 +55,7 @@ RLOTTIE_API void lottie_shutdown(void);
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API Lottie_Animation *lottie_animation_from_file(const char *path);
+LOT_EXPORT Lottie_Animation *lottie_animation_from_file(const char *path);
 
 /**
  *  @brief Constructs an animation object from JSON string data.
@@ -106,7 +70,7 @@ RLOTTIE_API Lottie_Animation *lottie_animation_from_file(const char *path);
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API Lottie_Animation *lottie_animation_from_data(const char *data, const char *key, const char *resource_path);
+LOT_EXPORT Lottie_Animation *lottie_animation_from_data(const char *data, const char *key, const char *resource_path);
 
 /**
  *  @brief Free given Animation object resource.
@@ -119,7 +83,7 @@ RLOTTIE_API Lottie_Animation *lottie_animation_from_data(const char *data, const
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API void lottie_animation_destroy(Lottie_Animation *animation);
+LOT_EXPORT void lottie_animation_destroy(Lottie_Animation *animation);
 
 /**
  *  @brief Returns default viewport size of the Lottie resource.
@@ -131,7 +95,7 @@ RLOTTIE_API void lottie_animation_destroy(Lottie_Animation *animation);
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API void lottie_animation_get_size(const Lottie_Animation *animation, size_t *width, size_t *height);
+LOT_EXPORT void lottie_animation_get_size(const Lottie_Animation *animation, size_t *width, size_t *height);
 
 /**
  *  @brief Returns total animation duration of Lottie resource in second.
@@ -149,7 +113,7 @@ RLOTTIE_API void lottie_animation_get_size(const Lottie_Animation *animation, si
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API double lottie_animation_get_duration(const Lottie_Animation *animation);
+LOT_EXPORT double lottie_animation_get_duration(const Lottie_Animation *animation);
 
 /**
  *  @brief Returns total number of frames present in the Lottie resource.
@@ -166,7 +130,7 @@ RLOTTIE_API double lottie_animation_get_duration(const Lottie_Animation *animati
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API size_t lottie_animation_get_totalframe(const Lottie_Animation *animation);
+LOT_EXPORT size_t lottie_animation_get_totalframe(const Lottie_Animation *animation);
 
 /**
  *  @brief Returns default framerate of the Lottie resource.
@@ -179,7 +143,7 @@ RLOTTIE_API size_t lottie_animation_get_totalframe(const Lottie_Animation *anima
  *  @internal
  *
  */
-RLOTTIE_API double lottie_animation_get_framerate(const Lottie_Animation *animation);
+LOT_EXPORT double lottie_animation_get_framerate(const Lottie_Animation *animation);
 
 /**
  *  @brief Get the render tree which contains the snapshot of the animation object
@@ -200,7 +164,7 @@ RLOTTIE_API double lottie_animation_get_framerate(const Lottie_Animation *animat
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API const LOTLayerNode *lottie_animation_render_tree(Lottie_Animation *animation, size_t frame_num, size_t width, size_t height);
+LOT_EXPORT const LOTLayerNode *lottie_animation_render_tree(Lottie_Animation *animation, size_t frame_num, size_t width, size_t height);
 
 /**
  *  @brief Maps position to frame number and returns it.
@@ -215,7 +179,7 @@ RLOTTIE_API const LOTLayerNode *lottie_animation_render_tree(Lottie_Animation *a
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API size_t lottie_animation_get_frame_at_pos(const Lottie_Animation *animation, float pos);
+LOT_EXPORT size_t lottie_animation_get_frame_at_pos(const Lottie_Animation *animation, float pos);
 
 /**
  *  @brief Request to render the content of the frame @p frame_num to buffer @p buffer.
@@ -231,7 +195,7 @@ RLOTTIE_API size_t lottie_animation_get_frame_at_pos(const Lottie_Animation *ani
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API void lottie_animation_render(Lottie_Animation *animation, size_t frame_num, uint32_t *buffer, size_t width, size_t height, size_t bytes_per_line);
+LOT_EXPORT void lottie_animation_render(Lottie_Animation *animation, size_t frame_num, uint32_t *buffer, size_t width, size_t height, size_t bytes_per_line);
 
 /**
  *  @brief Request to render the content of the frame @p frame_num to buffer @p buffer asynchronously.
@@ -248,7 +212,7 @@ RLOTTIE_API void lottie_animation_render(Lottie_Animation *animation, size_t fra
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API void lottie_animation_render_async(Lottie_Animation *animation, size_t frame_num, uint32_t *buffer, size_t width, size_t height, size_t bytes_per_line);
+LOT_EXPORT void lottie_animation_render_async(Lottie_Animation *animation, size_t frame_num, uint32_t *buffer, size_t width, size_t height, size_t bytes_per_line);
 
 /**
  *  @brief Request to finish the current async renderer job for this animation object.
@@ -265,7 +229,7 @@ RLOTTIE_API void lottie_animation_render_async(Lottie_Animation *animation, size
  *  @ingroup Lottie_Animation
  *  @internal
  */
-RLOTTIE_API uint32_t *lottie_animation_render_flush(Lottie_Animation *animation);
+LOT_EXPORT uint32_t *lottie_animation_render_flush(Lottie_Animation *animation);
 
 
 /**
@@ -289,39 +253,7 @@ RLOTTIE_API uint32_t *lottie_animation_render_flush(Lottie_Animation *animation)
  *  @ingroup Lottie_Animation
  *  @internal
  * */
-RLOTTIE_API void lottie_animation_property_override(Lottie_Animation *animation, const Lottie_Animation_Property type, const char *keypath, ...);
-
-
-/**
- *  @brief Returns list of markers in the Lottie resource
- *  @p LOTMarkerList has a @p LOTMarker list and size of list
- *  @p LOTMarker has the marker's name, start frame, and end frame.
- *
- *  @param[in] animation Animation object.
- *
- *  @return The list of marker. If there is no marker, return null.
- *
- *  @ingroup Lottie_Animation
- *  @internal
- * */
-RLOTTIE_API const LOTMarkerList* lottie_animation_get_markerlist(Lottie_Animation *animation);
-
-/**
- *  @brief Configures rlottie model cache policy.
- *
- *  Provides Library level control to configure model cache
- *  policy. Setting it to 0 will disable
- *  the cache as well as flush all the previously cached content.
- *
- *  @param[in] cacheSize  Maximum Model Cache size.
- *
- *  @note to disable Caching configure with 0 size.
- *  @note to flush the current Cache content configure it with 0 and
- *        then reconfigure with the new size.
- *
- *  @internal
- */
-RLOTTIE_API void lottie_configure_model_cache_size(size_t cacheSize);
+LOT_EXPORT void lottie_animation_property_override(Lottie_Animation *animation, const Lottie_Animation_Property type, const char *keypath, ...);
 
 #ifdef __cplusplus
 }

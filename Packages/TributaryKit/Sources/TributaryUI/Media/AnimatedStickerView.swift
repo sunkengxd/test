@@ -61,6 +61,32 @@ enum StickerAnimationLoader {
     }
 }
 
+/// Plays an animation that's already loaded and decoded (see `StickerAnimationLoader.prepareOneShot`).
+struct PreparedOneShotView: View {
+    let animation: SharedAnimation
+    let onFinished: () -> Void
+
+    var body: some View {
+        AnimationLayer(animation: animation, isPlaying: true, onFinished: onFinished)
+    }
+}
+
+extension StickerAnimationLoader {
+    /// Loads and decodes a one-shot, giving up after `timeout` so callers can fall back to something
+    /// already on screen instead of showing a blank while a file downloads.
+    static func prepareOneShot(for sticker: StickerMedia, points: CGFloat, scale: CGFloat,
+                               loader: MediaLoader, timeout: Duration) async -> SharedAnimation? {
+        let pixels = pixelSize(for: points, scale: scale)
+        return await withTaskGroup(of: SharedAnimation?.self) { group in
+            group.addTask { await oneShot(for: sticker, pixels: pixels, loader: loader) }
+            group.addTask { try? await Task.sleep(for: timeout); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+}
+
 /// Plays a sticker animation once from the start, then reports back (or reports right away if it
 /// can't be loaded, so callers never wait forever).
 struct OneShotStickerView: View {

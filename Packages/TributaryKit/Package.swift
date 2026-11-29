@@ -47,16 +47,15 @@ let package = Package(
             sources: ["src"],
             publicHeadersPath: "inc",
             cxxSettings: [
-                .headerSearchPath("config"),
                 .headerSearchPath("inc"),
                 .headerSearchPath("src/vector"),
                 .headerSearchPath("src/vector/freetype"),
                 .headerSearchPath("src/vector/pixman"),
                 .headerSearchPath("src/vector/stb"),
                 .headerSearchPath("src/lottie"),
-                .headerSearchPath("src/lottie/zip"),
                 .headerSearchPath("src/binding/c"),
                 .define("RLOTTIE_BUILD"),
+                .define("LOTTIE_DISABLE_ARM_NEON"),
             ]
         ),
         // libvpx's VP9 decoder (portable C, generated generic config) plus a tiny C facade. See

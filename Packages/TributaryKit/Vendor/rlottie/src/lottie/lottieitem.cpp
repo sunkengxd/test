@@ -1,23 +1,19 @@
-﻿/*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+/*
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
 
 #include "lottieitem.h"
@@ -26,6 +22,7 @@
 #include <iterator>
 #include "lottiekeypath.h"
 #include "vbitmap.h"
+#include "vdasher.h"
 #include "vpainter.h"
 #include "vraster.h"
 
@@ -72,63 +69,50 @@ static bool strokeProp(rlottie::Property prop)
     }
 }
 
-static bool trimProp(rlottie::Property prop)
-{
-    switch (prop) {
-    case rlottie::Property::TrimStart:
-    case rlottie::Property::TrimEnd:
-        return true;
-    default:
-        return false;
-    }
+static bool isGoodParentLayer(LOTLayerItem *parent, LOTLayerItem *child) {
+    do {
+        if (parent == child) {
+            return false;
+        }
+        parent = parent->resolvedParentLayer();
+    } while (parent);
+    return true;
 }
 
-static constexpr int    kMaxLayerDepth = 32;      // precomp nesting-depth limit
-static constexpr size_t kMaxLayerNodes = 100000;  // global render-node budget
-
-// Global weighted-cost budget shared across a whole composition's shape /
-// repeater content tree. Each constructed content node (group, paint,
-// repeater copy) charges at least 1 unit, and point-heavy shapes (polystar,
-// custom path) charge their actual point count. This bounds the
-// copies x points-per-shape amplification a repeater can produce, and also
-// bounds nested repeaters (repeater whose content contains another
-// repeater), since every copy at every nesting level draws from the same
-// shared budget.
-static constexpr size_t kMaxShapeContentBudget = 15000;
-
-static renderer::Layer *createLayerItem(model::Layer *layerData,
-                                        VArenaAlloc *allocator, int depth,
-                                        size_t &nodeBudget,
-                                        size_t &contentBudget)
+LOTCompItem::LOTCompItem(LOTModel *model)
+    : mCurFrameNo(-1)
 {
-    if (depth >= kMaxLayerDepth) {
-        vWarning << "Max precomp nesting depth (" << kMaxLayerDepth << ") exceeded";
-        return nullptr;
-    }
-    if (nodeBudget == 0) {
-        vWarning << "Max render node budget (" << kMaxLayerNodes << ") exceeded";
-        return nullptr;
-    }
-    --nodeBudget;
+    mCompData = model->mRoot.get();
+    mRootLayer = createLayerItem(mCompData->mRootLayer.get());
+    mRootLayer->setComplexContent(false);
+    mViewSize = mCompData->size();
+}
 
+void LOTCompItem::setValue(const std::string &keypath, LOTVariant &value)
+{
+    LOTKeyPath key(keypath);
+    mRootLayer->resolveKeyPath(key, 0, value);
+    mCurFrameNo = -1;
+}
+
+std::unique_ptr<LOTLayerItem> LOTCompItem::createLayerItem(
+    LOTLayerData *layerData)
+{
     switch (layerData->mLayerType) {
-    case model::Layer::Type::Precomp: {
-        return allocator->make<renderer::CompLayer>(layerData, allocator,
-                                                    depth + 1, nodeBudget,
-                                                    contentBudget);
+    case LayerType::Precomp: {
+        return std::make_unique<LOTCompLayerItem>(layerData);
     }
-    case model::Layer::Type::Solid: {
-        return allocator->make<renderer::SolidLayer>(layerData);
+    case LayerType::Solid: {
+        return std::make_unique<LOTSolidLayerItem>(layerData);
     }
-    case model::Layer::Type::Shape: {
-        return allocator->make<renderer::ShapeLayer>(layerData, allocator,
-                                                      contentBudget);
+    case LayerType::Shape: {
+        return std::make_unique<LOTShapeLayerItem>(layerData);
     }
-    case model::Layer::Type::Null: {
-        return allocator->make<renderer::NullLayer>(layerData);
+    case LayerType::Null: {
+        return std::make_unique<LOTNullLayerItem>(layerData);
     }
-    case model::Layer::Type::Image: {
-        return allocator->make<renderer::ImageLayer>(layerData);
+    case LayerType::Image: {
+        return std::make_unique<LOTImageLayerItem>(layerData);
     }
     default:
         return nullptr;
@@ -136,33 +120,12 @@ static renderer::Layer *createLayerItem(model::Layer *layerData,
     }
 }
 
-renderer::Composition::Composition(std::shared_ptr<model::Composition> model)
-    : mCurFrameNo(-1)
-{
-    mModel = std::move(model);
-    size_t nodeBudget = kMaxLayerNodes;
-    size_t contentBudget = kMaxShapeContentBudget;
-    mRootLayer = createLayerItem(mModel->mRootLayer, &mAllocator, 0, nodeBudget,
-                                 contentBudget);
-    mRootLayer->setComplexContent(false);
-    mViewSize = mModel->size();
-}
-
-void renderer::Composition::setValue(const std::string &keypath,
-                                     LOTVariant &       value)
-{
-    mHasDynamicValue = true;
-    LOTKeyPath key(keypath);
-    mRootLayer->resolveKeyPath(key, 0, value);
-}
-
-bool renderer::Composition::update(int frameNo, const VSize &size,
-                                   bool keepAspectRatio)
+bool LOTCompItem::update(int frameNo, const VSize &size, bool keepAspectRatio)
 {
     // check if cached frame is same as requested frame.
-    if (!mHasDynamicValue && (mViewSize == size) && (mCurFrameNo == frameNo) &&
-        (mKeepAspectRatio == keepAspectRatio))
-        return false;
+    if ((mViewSize == size) &&
+        (mCurFrameNo == frameNo) &&
+        (mKeepAspectRatio == keepAspectRatio)) return false;
 
     mViewSize = size;
     mCurFrameNo = frameNo;
@@ -174,94 +137,174 @@ bool renderer::Composition::update(int frameNo, const VSize &size,
      * viewbox to the viewport using AlignCenter rule.
      */
     VMatrix m;
-    VSize   viewPort = mViewSize;
-    VSize   viewBox = mModel->size();
-    float   sx = float(viewPort.width()) / viewBox.width();
-    float   sy = float(viewPort.height()) / viewBox.height();
+    VSize viewPort = mViewSize;
+    VSize viewBox = mCompData->size();
+    float sx = float(viewPort.width()) / viewBox.width();
+    float sy = float(viewPort.height()) / viewBox.height();
     if (mKeepAspectRatio) {
         float scale = std::min(sx, sy);
         float tx = (viewPort.width() - viewBox.width() * scale) * 0.5f;
         float ty = (viewPort.height() - viewBox.height() * scale) * 0.5f;
         m.translate(tx, ty).scale(scale, scale);
     } else {
-        m.scale(sx, sy);
+       m.scale(sx, sy);
     }
     mRootLayer->update(frameNo, m, 1.0);
     return true;
 }
 
-bool renderer::Composition::render(const rlottie::Surface &surface)
+void LOTCompItem::buildRenderTree()
 {
-    mSurface.reset(reinterpret_cast<uint8_t *>(surface.buffer()),
-                   uint32_t(surface.width()), uint32_t(surface.height()),
-                   uint32_t(surface.bytesPerLine()),
+    mRootLayer->buildLayerNode();
+}
+
+const LOTLayerNode *LOTCompItem::renderTree() const
+{
+    return mRootLayer->layerNode();
+}
+
+bool LOTCompItem::render(const rlottie::Surface &surface)
+{
+    VBitmap bitmap(reinterpret_cast<uchar *>(surface.buffer()),
+                   uint(surface.width()), uint(surface.height()), uint(surface.bytesPerLine()),
                    VBitmap::Format::ARGB32_Premultiplied);
 
     /* schedule all preprocess task for this frame at once.
      */
-    VRect clip(0, 0, int(surface.drawRegionWidth()),
-               int(surface.drawRegionHeight()));
-    mRootLayer->preprocess(clip);
+    mDrawableList.clear();
+    mRootLayer->renderList(mDrawableList);
+    VRect clip(0, 0, int(surface.drawRegionWidth()), int(surface.drawRegionHeight()));
+    for (auto &e : mDrawableList) {
+        e->preprocess(clip);
+    }
 
-    VPainter painter(&mSurface);
+    VPainter painter(&bitmap);
     // set sub surface area for drawing.
     painter.setDrawRegion(
         VRect(int(surface.drawRegionPosX()), int(surface.drawRegionPosY()),
               int(surface.drawRegionWidth()), int(surface.drawRegionHeight())));
-    mRootLayer->render(&painter, {}, {}, mSurfaceCache);
-    painter.end();
+    mRootLayer->render(&painter, {}, {});
+
     return true;
 }
 
-void renderer::Mask::update(int frameNo, const VMatrix &parentMatrix,
-                            float /*parentAlpha*/, const DirtyFlag &flag)
+void LOTMaskItem::update(int frameNo, const VMatrix &            parentMatrix,
+                         float /*parentAlpha*/, const DirtyFlag &flag)
 {
-    bool dirtyPath = false;
-
     if (flag.testFlag(DirtyFlagBit::None) && mData->isStatic()) return;
 
     if (mData->mShape.isStatic()) {
         if (mLocalPath.empty()) {
-            dirtyPath = true;
-            mData->mShape.value(frameNo, mLocalPath);
+            mData->mShape.value(frameNo).toPath(mLocalPath);
         }
     } else {
-        dirtyPath = true;
-        mData->mShape.value(frameNo, mLocalPath);
+        mData->mShape.value(frameNo).toPath(mLocalPath);
     }
     /* mask item dosen't inherit opacity */
     mCombinedAlpha = mData->opacity(frameNo);
 
-    if ( flag.testFlag(DirtyFlagBit::Matrix) || dirtyPath ) {
-        mFinalPath.clone(mLocalPath);
-        mFinalPath.transform(parentMatrix);
-        mRasterRequest = true;
+    mFinalPath.clone(mLocalPath);
+    mFinalPath.transform(parentMatrix);
+
+    mRasterizer.rasterize(mFinalPath);
+    mRasterRequest = true;
+}
+
+VRle LOTMaskItem::rle()
+{
+    if (mRasterRequest) {
+        mRasterRequest = false;
+        if (!vCompare(mCombinedAlpha, 1.0f))
+            mRasterizer.rle() *= uchar(mCombinedAlpha * 255);
+        if (mData->mInv) mRasterizer.rle().invert();
+    }
+    return mRasterizer.rle();
+}
+
+void LOTLayerItem::buildLayerNode()
+{
+    if (!mLayerCNode) {
+        mLayerCNode = std::make_unique<LOTLayerNode>();
+        mLayerCNode->mMaskList.ptr = nullptr;
+        mLayerCNode->mMaskList.size = 0;
+        mLayerCNode->mLayerList.ptr = nullptr;
+        mLayerCNode->mLayerList.size = 0;
+        mLayerCNode->mNodeList.ptr = nullptr;
+        mLayerCNode->mNodeList.size = 0;
+        mLayerCNode->mMatte = MatteNone;
+        mLayerCNode->mVisible = 0;
+        mLayerCNode->mAlpha = 255;
+        mLayerCNode->mClipPath.ptPtr = nullptr;
+        mLayerCNode->mClipPath.elmPtr = nullptr;
+        mLayerCNode->mClipPath.ptCount = 0;
+        mLayerCNode->mClipPath.elmCount = 0;
+        mLayerCNode->keypath = name().c_str();
+    }
+    if (complexContent()) mLayerCNode->mAlpha = uchar(combinedAlpha() * 255.f);
+    mLayerCNode->mVisible = visible();
+    // update matte
+    if (hasMatte()) {
+        switch (mLayerData->mMatteType) {
+        case MatteType::Alpha:
+            mLayerCNode->mMatte = MatteAlpha;
+            break;
+        case MatteType::AlphaInv:
+            mLayerCNode->mMatte = MatteAlphaInv;
+            break;
+        case MatteType::Luma:
+            mLayerCNode->mMatte = MatteLuma;
+            break;
+        case MatteType::LumaInv:
+            mLayerCNode->mMatte = MatteLumaInv;
+            break;
+        default:
+            mLayerCNode->mMatte = MatteNone;
+            break;
+        }
+    }
+    if (mLayerMask) {
+        mMasksCNode.clear();
+        mMasksCNode.resize(mLayerMask->mMasks.size());
+        size_t i = 0;
+        for (const auto &mask : mLayerMask->mMasks) {
+            LOTMask *                          cNode = &mMasksCNode[i++];
+            const std::vector<VPath::Element> &elm = mask.mFinalPath.elements();
+            const std::vector<VPointF> &       pts = mask.mFinalPath.points();
+            auto ptPtr = reinterpret_cast<const float *>(pts.data());
+            auto elmPtr = reinterpret_cast<const char *>(elm.data());
+            cNode->mPath.ptPtr = ptPtr;
+            cNode->mPath.ptCount = pts.size();
+            cNode->mPath.elmPtr = elmPtr;
+            cNode->mPath.elmCount = elm.size();
+            cNode->mAlpha = uchar(mask.mCombinedAlpha * 255.0f);
+            switch (mask.maskMode()) {
+            case LOTMaskData::Mode::Add:
+                cNode->mMode = MaskAdd;
+                break;
+            case LOTMaskData::Mode::Substarct:
+                cNode->mMode = MaskSubstract;
+                break;
+            case LOTMaskData::Mode::Intersect:
+                cNode->mMode = MaskIntersect;
+                break;
+            case LOTMaskData::Mode::Difference:
+                cNode->mMode = MaskDifference;
+                break;
+            default:
+                cNode->mMode = MaskAdd;
+                break;
+            }
+        }
+        mLayerCNode->mMaskList.ptr = mMasksCNode.data();
+        mLayerCNode->mMaskList.size = mMasksCNode.size();
     }
 }
 
-VRle renderer::Mask::rle()
+void LOTLayerItem::render(VPainter *painter, const VRle &inheritMask,
+                          const VRle &matteRle)
 {
-    if (!vCompare(mCombinedAlpha, 1.0f)) {
-        VRle obj = mRasterizer.rle();
-        obj *= uint8_t(mCombinedAlpha * 255);
-        return obj;
-    } else {
-        return mRasterizer.rle();
-    }
-}
-
-void renderer::Mask::preprocess(const VRect &clip)
-{
-    if (mRasterRequest)
-        mRasterizer.rasterize(mFinalPath, FillRule::Winding, clip);
-}
-
-void renderer::Layer::render(VPainter *painter, const VRle &inheritMask,
-                             const VRle &matteRle, SurfaceCache &)
-{
-    auto renderlist = renderList();
-
-    if (renderlist.empty()) return;
+    mDrawableList.clear();
+    renderList(mDrawableList);
 
     VRle mask;
     if (mLayerMask) {
@@ -273,7 +316,7 @@ void renderer::Layer::render(VPainter *painter, const VRle &inheritMask,
         mask = inheritMask;
     }
 
-    for (auto &i : renderlist) {
+    for (auto &i : mDrawableList) {
         painter->setBrush(i->mBrush);
         VRle rle = i->rle();
         if (matteRle.empty()) {
@@ -289,7 +332,7 @@ void renderer::Layer::render(VPainter *painter, const VRle &inheritMask,
             if (!mask.empty()) rle = rle & mask;
 
             if (rle.empty()) continue;
-            if (matteType() == model::MatteType::AlphaInv) {
+            if (matteType() == MatteType::AlphaInv) {
                 rle = rle - matteRle;
                 painter->drawRle(VPoint(), rle);
             } else {
@@ -300,27 +343,20 @@ void renderer::Layer::render(VPainter *painter, const VRle &inheritMask,
     }
 }
 
-void renderer::LayerMask::preprocess(const VRect &clip)
-{
-    for (auto &i : mMasks) {
-        i.preprocess(clip);
-    }
-}
-
-renderer::LayerMask::LayerMask(model::Layer *layerData)
+LOTLayerMaskItem::LOTLayerMaskItem(LOTLayerData *layerData)
 {
     if (!layerData->mExtra) return;
 
     mMasks.reserve(layerData->mExtra->mMasks.size());
 
     for (auto &i : layerData->mExtra->mMasks) {
-        mMasks.emplace_back(i);
+        mMasks.emplace_back(i.get());
         mStatic &= i->isStatic();
     }
 }
 
-void renderer::LayerMask::update(int frameNo, const VMatrix &parentMatrix,
-                                 float parentAlpha, const DirtyFlag &flag)
+void LOTLayerMaskItem::update(int frameNo, const VMatrix &parentMatrix,
+                              float parentAlpha, const DirtyFlag &flag)
 {
     if (flag.testFlag(DirtyFlagBit::None) && isStatic()) return;
 
@@ -330,40 +366,29 @@ void renderer::LayerMask::update(int frameNo, const VMatrix &parentMatrix,
     mDirty = true;
 }
 
-VRle renderer::LayerMask::maskRle(const VRect &clipRect)
+VRle LOTLayerMaskItem::maskRle(const VRect &clipRect)
 {
     if (!mDirty) return mRle;
 
     VRle rle;
-    for (auto &e : mMasks) {
-        const auto cur = [&]() {
-            if (e.inverted())
-                return clipRect - e.rle();
-            else
-                return e.rle();
-        }();
-
-        switch (e.maskMode()) {
-        case model::Mask::Mode::Add: {
-            rle = rle + cur;
+    for (auto &i : mMasks) {
+        switch (i.maskMode()) {
+        case LOTMaskData::Mode::Add: {
+            rle = rle + i.rle();
             break;
         }
-        case model::Mask::Mode::Substarct: {
-            if (rle.empty() && !clipRect.empty())
-                rle = clipRect - cur;
-            else
-                rle = rle - cur;
+        case LOTMaskData::Mode::Substarct: {
+            if (rle.empty() && !clipRect.empty()) rle = VRle::toRle(clipRect);
+            rle = rle - i.rle();
             break;
         }
-        case model::Mask::Mode::Intersect: {
-            if (rle.empty() && !clipRect.empty())
-                rle = clipRect & cur;
-            else
-                rle = rle & cur;
+        case LOTMaskData::Mode::Intersect: {
+            if (rle.empty() && !clipRect.empty()) rle = VRle::toRle(clipRect);
+            rle = rle & i.rle();
             break;
         }
-        case model::Mask::Mode::Difference: {
-            rle = rle ^ cur;
+        case LOTMaskData::Mode::Difference: {
+            rle = rle ^ i.rle();
             break;
         }
         default:
@@ -380,14 +405,14 @@ VRle renderer::LayerMask::maskRle(const VRect &clipRect)
     return mRle;
 }
 
-renderer::Layer::Layer(model::Layer *layerData) : mLayerData(layerData)
+LOTLayerItem::LOTLayerItem(LOTLayerData *layerData) : mLayerData(layerData)
 {
     if (mLayerData->mHasMask)
-        mLayerMask = std::make_unique<renderer::LayerMask>(mLayerData);
+        mLayerMask = std::make_unique<LOTLayerMaskItem>(mLayerData);
 }
 
-bool renderer::Layer::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                     LOTVariant &value)
+bool LOTLayerItem::resolveKeyPath(LOTKeyPath &keyPath, uint depth,
+                                  LOTVariant &value)
 {
     if (!keyPath.matches(name(), depth)) {
         return false;
@@ -402,12 +427,12 @@ bool renderer::Layer::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
     return true;
 }
 
-bool renderer::ShapeLayer::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                          LOTVariant &value)
+bool LOTShapeLayerItem::resolveKeyPath(LOTKeyPath &keyPath, uint depth,
+                                       LOTVariant &value)
 {
-    if (renderer::Layer::resolveKeyPath(keyPath, depth, value)) {
+    if (LOTLayerItem::resolveKeyPath(keyPath, depth, value)) {
         if (keyPath.propagate(name(), depth)) {
-            uint32_t newDepth = keyPath.nextDepth(name(), depth);
+            uint newDepth = keyPath.nextDepth(name(), depth);
             mRoot->resolveKeyPath(keyPath, newDepth, value);
         }
         return true;
@@ -415,12 +440,12 @@ bool renderer::ShapeLayer::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
     return false;
 }
 
-bool renderer::CompLayer::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                         LOTVariant &value)
+bool LOTCompLayerItem::resolveKeyPath(LOTKeyPath &keyPath, uint depth,
+                                      LOTVariant &value)
 {
-    if (renderer::Layer::resolveKeyPath(keyPath, depth, value)) {
+    if (LOTLayerItem::resolveKeyPath(keyPath, depth, value)) {
         if (keyPath.propagate(name(), depth)) {
-            uint32_t newDepth = keyPath.nextDepth(name(), depth);
+            uint newDepth = keyPath.nextDepth(name(), depth);
             for (const auto &layer : mLayers) {
                 layer->resolveKeyPath(keyPath, newDepth, value);
             }
@@ -430,8 +455,8 @@ bool renderer::CompLayer::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
     return false;
 }
 
-void renderer::Layer::update(int frameNumber, const VMatrix &parentMatrix,
-                             float parentAlpha)
+void LOTLayerItem::update(int frameNumber, const VMatrix &parentMatrix,
+                          float parentAlpha)
 {
     mFrameNo = frameNumber;
     // 1. check if the layer is part of the current frame
@@ -476,55 +501,30 @@ void renderer::Layer::update(int frameNumber, const VMatrix &parentMatrix,
     mDirtyFlag = DirtyFlagBit::None;
 }
 
-VMatrix renderer::Layer::matrix(int frameNo) const
+VMatrix LOTLayerItem::matrix(int frameNo) const
 {
-    return matrix(frameNo, 0);
-}
-
-VMatrix renderer::Layer::matrix(int frameNo, int depth) const
-{
-    // Prevent infinite recursion from cyclic parent references
-    if (depth > 64) return VMatrix{};
-
     return mParentLayer
-               ? (mLayerData->matrix(frameNo) * mParentLayer->matrix(frameNo, depth + 1))
+               ? (mLayerData->matrix(frameNo) * mParentLayer->matrix(frameNo))
                : mLayerData->matrix(frameNo);
 }
 
-bool renderer::Layer::visible() const
+bool LOTLayerItem::visible() const
 {
     return (frameNo() >= mLayerData->inFrame() &&
-            frameNo() <= mLayerData->outFrame());
+            frameNo() < mLayerData->outFrame());
 }
 
-void renderer::Layer::preprocess(const VRect &clip)
+LOTCompLayerItem::LOTCompLayerItem(LOTLayerData *layerModel)
+    : LOTLayerItem(layerModel)
 {
-    // layer dosen't contribute to the frame
-    if (skipRendering()) return;
-
-    // preprocess layer masks
-    if (mLayerMask) mLayerMask->preprocess(clip);
-
-    preprocessStage(clip);
-}
-
-renderer::CompLayer::CompLayer(model::Layer *layerModel, VArenaAlloc *allocator,
-                               int depth, size_t &nodeBudget,
-                               size_t &contentBudget)
-    : renderer::Layer(layerModel)
-{
-    if (!mLayerData->mChildren.empty())
-        mLayers.reserve(mLayerData->mChildren.size());
-
-    // 1. keep the layer in back-to-front order.
-    // as lottie model keeps the data in front-toback-order.
-    for (auto it = mLayerData->mChildren.crbegin();
-         it != mLayerData->mChildren.rend(); ++it) {
-        if ((*it)->type() != model::Object::Type::Layer) continue;
-        auto model = static_cast<model::Layer *>(*it);
-        auto item = createLayerItem(model, allocator, depth, nodeBudget,
-                                    contentBudget);
-        if (item) mLayers.push_back(item);
+    // 1. create layer item
+    for (auto &i : mLayerData->mChildren) {
+        if (i->type() != LOTData::Type::Layer) {
+            continue;
+        }
+        auto model = static_cast<LOTLayerData *>(i.get());
+        auto item = LOTCompItem::createLayerItem(model);
+        if (item) mLayers.push_back(std::move(item));
     }
 
     // 2. update parent layer
@@ -534,58 +534,78 @@ renderer::CompLayer::CompLayer(model::Layer *layerModel, VArenaAlloc *allocator,
             auto search =
                 std::find_if(mLayers.begin(), mLayers.end(),
                              [id](const auto &val) { return val->id() == id; });
-            if (search != mLayers.end()) layer->setParentLayer(*search);
+            if (search != mLayers.end() &&
+                isGoodParentLayer((*search).get(), layer.get())) {
+                layer->setParentLayer((*search).get());
+            }
         }
     }
 
+    // 3. keep the layer in back-to-front order.
+    // as lottie model keeps the data in front-toback-order.
+    std::reverse(mLayers.begin(), mLayers.end());
+
     // 4. check if its a nested composition
     if (!layerModel->layerSize().empty()) {
-        mClipper = std::make_unique<renderer::Clipper>(layerModel->layerSize());
+        mClipper = std::make_unique<LOTClipperItem>(layerModel->layerSize());
     }
 
     if (mLayers.size() > 1) setComplexContent(true);
 }
 
-void renderer::CompLayer::render(VPainter *painter, const VRle &inheritMask,
-                                 const VRle &matteRle, SurfaceCache &cache)
+void LOTCompLayerItem::buildLayerNode()
 {
-    if (vIsZero(combinedAlpha())) return;
-
-    if (vCompare(combinedAlpha(), 1.0)) {
-        renderHelper(painter, inheritMask, matteRle, cache);
+    LOTLayerItem::buildLayerNode();
+    if (mClipper) {
+        const std::vector<VPath::Element> &elm = mClipper->mPath.elements();
+        const std::vector<VPointF> &       pts = mClipper->mPath.points();
+        auto ptPtr = reinterpret_cast<const float *>(pts.data());
+        auto elmPtr = reinterpret_cast<const char *>(elm.data());
+        layerNode()->mClipPath.ptPtr = ptPtr;
+        layerNode()->mClipPath.elmPtr = elmPtr;
+        layerNode()->mClipPath.ptCount = 2 * pts.size();
+        layerNode()->mClipPath.elmCount = elm.size();
+    }
+    if (mLayers.size() != mLayersCNode.size()) {
+        for (const auto &layer : mLayers) {
+            layer->buildLayerNode();
+            mLayersCNode.push_back(layer->layerNode());
+        }
+        layerNode()->mLayerList.ptr = mLayersCNode.data();
+        layerNode()->mLayerList.size = mLayersCNode.size();
     } else {
-        if (complexContent()) {
-            VSize    size = painter->clipBoundingRect().size();
-            VPainter srcPainter;
-            VBitmap srcBitmap = cache.make_surface(size.width(), size.height());
-            srcPainter.begin(&srcBitmap);
-            renderHelper(&srcPainter, inheritMask, matteRle, cache);
-            srcPainter.end();
-            painter->drawBitmap(VPoint(), srcBitmap,
-                                uint8_t(combinedAlpha() * 255.0f));
-            cache.release_surface(srcBitmap);
-        } else {
-            renderHelper(painter, inheritMask, matteRle, cache);
+        for (const auto &layer : mLayers) {
+            layer->buildLayerNode();
         }
     }
 }
 
-void renderer::CompLayer::renderHelper(VPainter *    painter,
-                                       const VRle &  inheritMask,
-                                       const VRle &  matteRle,
-                                       SurfaceCache &cache)
+void LOTCompLayerItem::render(VPainter *painter, const VRle &inheritMask,
+                              const VRle &matteRle)
 {
-    if (cache.mRenderDepth >= kMaxLayerDepth) {
-        vWarning << "Max precomp render depth (" << kMaxLayerDepth << ") exceeded";
-        return;
-    }
-    ++cache.mRenderDepth;
-    // Decrement on every exit path (including the early returns below).
-    struct DepthGuard {
-        SurfaceCache &c;
-        ~DepthGuard() { --c.mRenderDepth; }
-    } depthGuard{cache};
+    if (vIsZero(combinedAlpha())) return;
 
+    if (vCompare(combinedAlpha(), 1.0)) {
+        renderHelper(painter, inheritMask, matteRle);
+    } else {
+        if (complexContent()) {
+            VSize    size = painter->clipBoundingRect().size();
+            VPainter srcPainter;
+            VBitmap  srcBitmap(size.width(), size.height(),
+                              VBitmap::Format::ARGB32_Premultiplied);
+            srcPainter.begin(&srcBitmap);
+            renderHelper(&srcPainter, inheritMask, matteRle);
+            srcPainter.end();
+            painter->drawBitmap(VPoint(), srcBitmap, uchar(combinedAlpha() * 255.0f));
+        } else {
+            renderHelper(painter, inheritMask, matteRle);
+        }
+    }
+}
+
+void LOTCompLayerItem::renderHelper(VPainter *painter, const VRle &inheritMask,
+                                    const VRle &matteRle)
+{
     VRle mask;
     if (mLayerMask) {
         mask = mLayerMask->maskRle(painter->clipBoundingRect());
@@ -597,22 +617,25 @@ void renderer::CompLayer::renderHelper(VPainter *    painter,
     }
 
     if (mClipper) {
-        mask = mClipper->rle(mask);
-        if (mask.empty()) return;
+        if (mask.empty()) {
+            mask = mClipper->rle();
+        } else {
+            mask = mClipper->rle() & mask;
+        }
     }
 
-    renderer::Layer *matte = nullptr;
+    LOTLayerItem *matte = nullptr;
     for (const auto &layer : mLayers) {
         if (layer->hasMatte()) {
-            matte = layer;
+            matte = layer.get();
         } else {
             if (layer->visible()) {
                 if (matte) {
                     if (matte->visible())
-                        renderMatteLayer(painter, mask, matteRle, matte, layer,
-                                         cache);
+                        renderMatteLayer(painter, mask, matteRle, matte,
+                                         layer.get());
                 } else {
-                    layer->render(painter, mask, matteRle, cache);
+                    layer->render(painter, mask, matteRle);
                 }
             }
             matte = nullptr;
@@ -620,37 +643,39 @@ void renderer::CompLayer::renderHelper(VPainter *    painter,
     }
 }
 
-void renderer::CompLayer::renderMatteLayer(VPainter *painter, const VRle &mask,
-                                           const VRle &     matteRle,
-                                           renderer::Layer *layer,
-                                           renderer::Layer *src,
-                                           SurfaceCache &   cache)
+void LOTCompLayerItem::renderMatteLayer(VPainter *painter, const VRle &mask,
+                                        const VRle &  matteRle,
+                                        LOTLayerItem *layer, LOTLayerItem *src)
 {
     VSize size = painter->clipBoundingRect().size();
     // Decide if we can use fast matte.
     // 1. draw src layer to matte buffer
     VPainter srcPainter;
-    VBitmap  srcBitmap = cache.make_surface(size.width(), size.height());
-    srcPainter.begin(&srcBitmap);
-    src->render(&srcPainter, mask, matteRle, cache);
+    src->bitmap().reset(size.width(), size.height(),
+                        VBitmap::Format::ARGB32_Premultiplied);
+    srcPainter.begin(&src->bitmap());
+    src->render(&srcPainter, mask, matteRle);
     srcPainter.end();
 
     // 2. draw layer to layer buffer
     VPainter layerPainter;
-    VBitmap  layerBitmap = cache.make_surface(size.width(), size.height());
-    layerPainter.begin(&layerBitmap);
-    layer->render(&layerPainter, mask, matteRle, cache);
+    layer->bitmap().reset(size.width(), size.height(),
+                          VBitmap::Format::ARGB32_Premultiplied);
+    layerPainter.begin(&layer->bitmap());
+    layer->render(&layerPainter, mask, matteRle);
 
     // 2.1update composition mode
     switch (layer->matteType()) {
-    case model::MatteType::Alpha:
-    case model::MatteType::Luma: {
-        layerPainter.setBlendMode(BlendMode::DestIn);
+    case MatteType::Alpha:
+    case MatteType::Luma: {
+        layerPainter.setCompositionMode(
+            VPainter::CompositionMode::CompModeDestIn);
         break;
     }
-    case model::MatteType::AlphaInv:
-    case model::MatteType::LumaInv: {
-        layerPainter.setBlendMode(BlendMode::DestOut);
+    case MatteType::AlphaInv:
+    case MatteType::LumaInv: {
+        layerPainter.setCompositionMode(
+            VPainter::CompositionMode::CompModeDestOut);
         break;
     }
     default:
@@ -658,56 +683,32 @@ void renderer::CompLayer::renderMatteLayer(VPainter *painter, const VRle &mask,
     }
 
     // 2.2 update srcBuffer if the matte is luma type
-    if (layer->matteType() == model::MatteType::Luma ||
-        layer->matteType() == model::MatteType::LumaInv) {
-        srcBitmap.updateLuma();
-    }
-
-    auto clip = layerPainter.clipBoundingRect();
-
-    // if the layer has only one renderer then use it as the clip rect
-    // when blending 2 buffer and copy back to final buffer to avoid
-    // unnecessary pixel processing.
-    if (layer->renderList().size() == 1)
-    {
-        clip = layer->renderList()[0]->rle().boundingRect();
+    if (layer->matteType() == MatteType::Luma ||
+        layer->matteType() == MatteType::LumaInv) {
+        src->bitmap().updateLuma();
     }
 
     // 2.3 draw src buffer as mask
-    layerPainter.drawBitmap(clip, srcBitmap, clip);
+    layerPainter.drawBitmap(VPoint(), src->bitmap());
     layerPainter.end();
     // 3. draw the result buffer into painter
-    painter->drawBitmap(clip, layerBitmap, clip);
-
-    cache.release_surface(srcBitmap);
-    cache.release_surface(layerBitmap);
+    painter->drawBitmap(VPoint(), layer->bitmap());
 }
 
-void renderer::Clipper::update(const VMatrix &matrix)
+void LOTClipperItem::update(const VMatrix &matrix)
 {
     mPath.reset();
     mPath.addRect(VRectF(0, 0, mSize.width(), mSize.height()));
     mPath.transform(matrix);
-    mRasterRequest = true;
+    mRasterizer.rasterize(mPath);
 }
 
-void renderer::Clipper::preprocess(const VRect &clip)
+VRle LOTClipperItem::rle()
 {
-    if (mRasterRequest) mRasterizer.rasterize(mPath, FillRule::Winding, clip);
-
-    mRasterRequest = false;
+    return mRasterizer.rle();
 }
 
-VRle renderer::Clipper::rle(const VRle &mask)
-{
-    if (mask.empty()) return mRasterizer.rle();
-
-    mMaskedRle.clone(mask);
-    mMaskedRle &= mRasterizer.rle();
-    return mMaskedRle;
-}
-
-void renderer::CompLayer::updateContent()
+void LOTCompLayerItem::updateContent()
 {
     if (mClipper && flag().testFlag(DirtyFlagBit::Matrix)) {
         mClipper->update(combinedMatrix());
@@ -720,24 +721,23 @@ void renderer::CompLayer::updateContent()
     }
 }
 
-void renderer::CompLayer::preprocessStage(const VRect &clip)
+void LOTCompLayerItem::renderList(std::vector<VDrawable *> &list)
 {
-    // if layer has clipper
-    if (mClipper) mClipper->preprocess(clip);
+    if (!visible() || vIsZero(combinedAlpha())) return;
 
-    renderer::Layer *matte = nullptr;
+    LOTLayerItem *matte = nullptr;
     for (const auto &layer : mLayers) {
         if (layer->hasMatte()) {
-            matte = layer;
+            matte = layer.get();
         } else {
             if (layer->visible()) {
                 if (matte) {
                     if (matte->visible()) {
-                        layer->preprocess(clip);
-                        matte->preprocess(clip);
+                        layer->renderList(list);
+                        matte->renderList(list);
                     }
                 } else {
-                    layer->preprocess(clip);
+                    layer->renderList(list);
                 }
             }
             matte = nullptr;
@@ -745,187 +745,140 @@ void renderer::CompLayer::preprocessStage(const VRect &clip)
     }
 }
 
-renderer::SolidLayer::SolidLayer(model::Layer *layerData)
-    : renderer::Layer(layerData)
+LOTSolidLayerItem::LOTSolidLayerItem(LOTLayerData *layerData)
+    : LOTLayerItem(layerData)
 {
-    mDrawableList = &mRenderNode;
 }
 
-void renderer::SolidLayer::updateContent()
+void LOTSolidLayerItem::updateContent()
 {
     if (flag() & DirtyFlagBit::Matrix) {
-        mPath.reset();
-        mPath.addRect(VRectF(0, 0, mLayerData->layerSize().width(),
-                            mLayerData->layerSize().height()));
-        mPath.transform(combinedMatrix());
+        VPath path;
+        path.addRect(
+            VRectF(0, 0,
+                   mLayerData->layerSize().width(),
+                   mLayerData->layerSize().height()));
+        path.transform(combinedMatrix());
         mRenderNode.mFlag |= VDrawable::DirtyState::Path;
-        mRenderNode.mPath = mPath;
+        mRenderNode.mPath = path;
     }
     if (flag() & DirtyFlagBit::Alpha) {
-        model::Color color = mLayerData->solidColor();
-        VBrush       brush(color.toColor(combinedAlpha()));
+        LottieColor color = mLayerData->solidColor();
+        VBrush      brush(color.toColor(combinedAlpha()));
         mRenderNode.setBrush(brush);
         mRenderNode.mFlag |= VDrawable::DirtyState::Brush;
     }
 }
 
-void renderer::SolidLayer::preprocessStage(const VRect &clip)
+void LOTSolidLayerItem::buildLayerNode()
 {
-    mRenderNode.preprocess(clip);
+    LOTLayerItem::buildLayerNode();
+
+    mDrawableList.clear();
+    renderList(mDrawableList);
+
+    mCNodeList.clear();
+    for (auto &i : mDrawableList) {
+        auto lotDrawable = static_cast<LOTDrawable *>(i);
+        lotDrawable->sync();
+        mCNodeList.push_back(lotDrawable->mCNode.get());
+    }
+    layerNode()->mNodeList.ptr = mCNodeList.data();
+    layerNode()->mNodeList.size = mCNodeList.size();
 }
 
-renderer::DrawableList renderer::SolidLayer::renderList()
+void LOTSolidLayerItem::renderList(std::vector<VDrawable *> &list)
 {
-    if (skipRendering()) return {};
+    if (!visible() || vIsZero(combinedAlpha())) return;
 
-    return {&mDrawableList, 1};
+    list.push_back(&mRenderNode);
 }
 
-renderer::ImageLayer::ImageLayer(model::Layer *layerData)
-    : renderer::Layer(layerData)
+LOTImageLayerItem::LOTImageLayerItem(LOTLayerData *layerData)
+    : LOTLayerItem(layerData)
 {
-    mDrawableList = &mRenderNode;
-
     if (!mLayerData->asset()) return;
 
-    mTexture.mBitmap = mLayerData->asset()->bitmap();
-    VBrush brush(&mTexture);
+    VBrush brush(mLayerData->asset()->bitmap());
     mRenderNode.setBrush(brush);
 }
 
-void renderer::ImageLayer::updateContent()
+void LOTImageLayerItem::updateContent()
 {
     if (!mLayerData->asset()) return;
 
     if (flag() & DirtyFlagBit::Matrix) {
-        mPath.reset();
-        mPath.addRect(VRectF(0, 0, mLayerData->asset()->mWidth,
+        VPath path;
+        path.addRect(VRectF(0, 0, mLayerData->asset()->mWidth,
                             mLayerData->asset()->mHeight));
-        mPath.transform(combinedMatrix());
+        path.transform(combinedMatrix());
         mRenderNode.mFlag |= VDrawable::DirtyState::Path;
-        mRenderNode.mPath = mPath;
-        mTexture.mMatrix = combinedMatrix();
+        mRenderNode.mPath = path;
+        mRenderNode.mBrush.setMatrix(combinedMatrix());
     }
 
     if (flag() & DirtyFlagBit::Alpha) {
-        mTexture.mAlpha = int(combinedAlpha() * 255);
+        //@TODO handle alpha with the image.
     }
 }
 
-void renderer::ImageLayer::preprocessStage(const VRect &clip)
+void LOTImageLayerItem::renderList(std::vector<VDrawable *> &list)
 {
-    mRenderNode.preprocess(clip);
+    if (!visible() || vIsZero(combinedAlpha())) return;
+
+    list.push_back(&mRenderNode);
 }
 
-renderer::DrawableList renderer::ImageLayer::renderList()
+void LOTImageLayerItem::buildLayerNode()
 {
-    if (skipRendering()) return {};
+    LOTLayerItem::buildLayerNode();
 
-    return {&mDrawableList, 1};
+    mDrawableList.clear();
+    renderList(mDrawableList);
+
+    mCNodeList.clear();
+    for (auto &i : mDrawableList) {
+        auto lotDrawable = static_cast<LOTDrawable *>(i);
+        lotDrawable->sync();
+
+        lotDrawable->mCNode->mImageInfo.data =
+            lotDrawable->mBrush.mTexture.data();
+        lotDrawable->mCNode->mImageInfo.width =
+            int(lotDrawable->mBrush.mTexture.width());
+        lotDrawable->mCNode->mImageInfo.height =
+            int(lotDrawable->mBrush.mTexture.height());
+
+        lotDrawable->mCNode->mImageInfo.mMatrix.m11 = combinedMatrix().m_11();
+        lotDrawable->mCNode->mImageInfo.mMatrix.m12 = combinedMatrix().m_12();
+        lotDrawable->mCNode->mImageInfo.mMatrix.m13 = combinedMatrix().m_13();
+
+        lotDrawable->mCNode->mImageInfo.mMatrix.m21 = combinedMatrix().m_21();
+        lotDrawable->mCNode->mImageInfo.mMatrix.m22 = combinedMatrix().m_22();
+        lotDrawable->mCNode->mImageInfo.mMatrix.m23 = combinedMatrix().m_23();
+
+        lotDrawable->mCNode->mImageInfo.mMatrix.m31 = combinedMatrix().m_tx();
+        lotDrawable->mCNode->mImageInfo.mMatrix.m32 = combinedMatrix().m_ty();
+        lotDrawable->mCNode->mImageInfo.mMatrix.m33 = combinedMatrix().m_33();
+
+        mCNodeList.push_back(lotDrawable->mCNode.get());
+    }
+    layerNode()->mNodeList.ptr = mCNodeList.data();
+    layerNode()->mNodeList.size = mCNodeList.size();
 }
 
-renderer::NullLayer::NullLayer(model::Layer *layerData)
-    : renderer::Layer(layerData)
+LOTNullLayerItem::LOTNullLayerItem(LOTLayerData *layerData)
+    : LOTLayerItem(layerData)
 {
 }
-void renderer::NullLayer::updateContent() {}
+void LOTNullLayerItem::updateContent() {}
 
-// Weighted cost of a single content item against kMaxShapeContentBudget.
-// Point-heavy shapes (polystar/polygon, custom path) charge their actual
-// point count (worst case MAX_POLY_POINTS for animated polystars, since the
-// per-frame value isn't known yet); everything else is a cheap wrapper/paint
-// node and charges a flat 1.
-static size_t contentItemCost(model::Object *contentData)
+LOTShapeLayerItem::LOTShapeLayerItem(LOTLayerData *layerData)
+    : LOTLayerItem(layerData),
+      mRoot(std::make_unique<LOTContentGroupItem>(nullptr))
 {
-    constexpr float kMaxPolyPoints = 1024.0f;
-    switch (contentData->type()) {
-    case model::Object::Type::Polystar: {
-        auto *data = static_cast<model::Polystar *>(contentData);
-        float pts = data->mPointCount.isStatic() ? data->mPointCount.value(0)
-                                                 : kMaxPolyPoints;
-        if (!std::isfinite(pts)) pts = kMaxPolyPoints;
-        pts = std::min(std::max(pts, 1.0f), kMaxPolyPoints);
-        return size_t(pts);
-    }
-    case model::Object::Type::Path: {
-        auto *data = static_cast<model::Path *>(contentData);
-        if (data->mShape.isStatic()) {
-            return std::max<size_t>(1, data->mShape.value().mPoints.size());
-        }
-        return size_t(kMaxPolyPoints);
-    }
-    default:
-        return 1;
-    }
-}
+    mRoot->addChildren(layerData);
 
-static renderer::Object *createContentItem(model::Object *contentData,
-                                           VArenaAlloc *  allocator,
-                                           size_t &       contentBudget)
-{
-    switch (contentData->type()) {
-    case model::Object::Type::Group: {
-        return allocator->make<renderer::Group>(
-            static_cast<model::Group *>(contentData), allocator,
-            contentBudget);
-    }
-    case model::Object::Type::Rect: {
-        return allocator->make<renderer::Rect>(
-            static_cast<model::Rect *>(contentData));
-    }
-    case model::Object::Type::Ellipse: {
-        return allocator->make<renderer::Ellipse>(
-            static_cast<model::Ellipse *>(contentData));
-    }
-    case model::Object::Type::Path: {
-        return allocator->make<renderer::Path>(
-            static_cast<model::Path *>(contentData));
-    }
-    case model::Object::Type::Polystar: {
-        return allocator->make<renderer::Polystar>(
-            static_cast<model::Polystar *>(contentData));
-    }
-    case model::Object::Type::Fill: {
-        return allocator->make<renderer::Fill>(
-            static_cast<model::Fill *>(contentData));
-    }
-    case model::Object::Type::GFill: {
-        return allocator->make<renderer::GradientFill>(
-            static_cast<model::GradientFill *>(contentData));
-    }
-    case model::Object::Type::Stroke: {
-        return allocator->make<renderer::Stroke>(
-            static_cast<model::Stroke *>(contentData));
-    }
-    case model::Object::Type::GStroke: {
-        return allocator->make<renderer::GradientStroke>(
-            static_cast<model::GradientStroke *>(contentData));
-    }
-    case model::Object::Type::Repeater: {
-        return allocator->make<renderer::Repeater>(
-            static_cast<model::Repeater *>(contentData), allocator,
-            contentBudget);
-    }
-    case model::Object::Type::Trim: {
-        return allocator->make<renderer::Trim>(
-            static_cast<model::Trim *>(contentData));
-    }
-    default:
-        return nullptr;
-        break;
-    }
-}
-
-renderer::ShapeLayer::ShapeLayer(model::Layer *layerData,
-                                 VArenaAlloc * allocator,
-                                 size_t &      contentBudget)
-    : renderer::Layer(layerData),
-      mRoot(allocator->make<renderer::Group>(nullptr, allocator,
-                                             contentBudget))
-{
-    mRoot->addChildren(layerData, allocator, contentBudget);
-
-    std::vector<renderer::Shape *> list;
+    std::vector<LOTPathDataItem *> list;
     mRoot->processPaintItems(list);
 
     if (layerData->hasPathOperator()) {
@@ -934,74 +887,108 @@ renderer::ShapeLayer::ShapeLayer(model::Layer *layerData,
     }
 }
 
-void renderer::ShapeLayer::updateContent()
+std::unique_ptr<LOTContentItem> LOTShapeLayerItem::createContentItem(
+    LOTData *contentData)
 {
-    mRoot->update(frameNo(), combinedMatrix(), 1.0f , flag());
+    switch (contentData->type()) {
+    case LOTData::Type::ShapeGroup: {
+        return std::make_unique<LOTContentGroupItem>(
+            static_cast<LOTGroupData *>(contentData));
+    }
+    case LOTData::Type::Rect: {
+        return std::make_unique<LOTRectItem>(
+            static_cast<LOTRectData *>(contentData));
+    }
+    case LOTData::Type::Ellipse: {
+        return std::make_unique<LOTEllipseItem>(
+            static_cast<LOTEllipseData *>(contentData));
+    }
+    case LOTData::Type::Shape: {
+        return std::make_unique<LOTShapeItem>(
+            static_cast<LOTShapeData *>(contentData));
+    }
+    case LOTData::Type::Polystar: {
+        return std::make_unique<LOTPolystarItem>(
+            static_cast<LOTPolystarData *>(contentData));
+    }
+    case LOTData::Type::Fill: {
+        return std::make_unique<LOTFillItem>(
+            static_cast<LOTFillData *>(contentData));
+    }
+    case LOTData::Type::GFill: {
+        return std::make_unique<LOTGFillItem>(
+            static_cast<LOTGFillData *>(contentData));
+    }
+    case LOTData::Type::Stroke: {
+        return std::make_unique<LOTStrokeItem>(
+            static_cast<LOTStrokeData *>(contentData));
+    }
+    case LOTData::Type::GStroke: {
+        return std::make_unique<LOTGStrokeItem>(
+            static_cast<LOTGStrokeData *>(contentData));
+    }
+    case LOTData::Type::Repeater: {
+        return std::make_unique<LOTRepeaterItem>(
+            static_cast<LOTRepeaterData *>(contentData));
+    }
+    case LOTData::Type::Trim: {
+        return std::make_unique<LOTTrimItem>(
+            static_cast<LOTTrimData *>(contentData));
+    }
+    default:
+        return nullptr;
+        break;
+    }
+}
+
+void LOTShapeLayerItem::updateContent()
+{
+    mRoot->update(frameNo(), combinedMatrix(), combinedAlpha(), flag());
 
     if (mLayerData->hasPathOperator()) {
         mRoot->applyTrim();
     }
 }
 
-void renderer::ShapeLayer::preprocessStage(const VRect &clip)
+void LOTShapeLayerItem::buildLayerNode()
 {
-    mDrawableList.clear();
-    mRoot->renderList(mDrawableList);
-
-    for (auto &drawable : mDrawableList) drawable->preprocess(clip);
-}
-
-renderer::DrawableList renderer::ShapeLayer::renderList()
-{
-    if (skipRendering()) return {};
+    LOTLayerItem::buildLayerNode();
 
     mDrawableList.clear();
-    mRoot->renderList(mDrawableList);
+    renderList(mDrawableList);
 
-    if (mDrawableList.empty()) return {};
-
-    return {mDrawableList.data(), mDrawableList.size()};
-}
-
-void renderer::ShapeLayer::render(VPainter *painter, const VRle &inheritMask,
-                                 const VRle &matteRle, SurfaceCache &cache)
-{
-    if (vIsZero(combinedAlpha())) return;
-
-    if (vCompare(combinedAlpha(), 1.0)) {
-        Layer::render(painter, inheritMask, matteRle, cache);
-    } else {
-        //do offscreen rendering
-        VSize    size = painter->clipBoundingRect().size();
-        VPainter srcPainter;
-        VBitmap srcBitmap = cache.make_surface(size.width(), size.height());
-        srcPainter.begin(&srcBitmap);
-        Layer::render(&srcPainter, inheritMask, matteRle, cache);
-        srcPainter.end();
-        painter->drawBitmap(VPoint(), srcBitmap,
-                            uint8_t(combinedAlpha() * 255.0f));
-        cache.release_surface(srcBitmap);
+    mCNodeList.clear();
+    for (auto &i : mDrawableList) {
+        auto lotDrawable = static_cast<LOTDrawable *>(i);
+        lotDrawable->sync();
+        mCNodeList.push_back(lotDrawable->mCNode.get());
     }
+    layerNode()->mNodeList.ptr = mCNodeList.data();
+    layerNode()->mNodeList.size = mCNodeList.size();
 }
 
-bool renderer::Group::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                     LOTVariant &value)
+void LOTShapeLayerItem::renderList(std::vector<VDrawable *> &list)
 {
-    if (!keyPath.skip(name())) {
-        if (!keyPath.matches(mModel.name(), depth)) {
-            return false;
-        }
+    if (!visible() || vIsZero(combinedAlpha())) return;
+    mRoot->renderList(list);
+}
 
-        if (!keyPath.skip(mModel.name())) {
-            if (keyPath.fullyResolvesTo(mModel.name(), depth) &&
-                transformProp(value.property())) {
-                mModel.filter()->addValue(value);
-            }
+bool LOTContentGroupItem::resolveKeyPath(LOTKeyPath &keyPath, uint depth,
+                                         LOTVariant &value)
+{
+    if (!keyPath.matches(name(), depth)) {
+        return false;
+    }
+
+    if (!keyPath.skip(name())) {
+        if (keyPath.fullyResolvesTo(name(), depth) &&
+            transformProp(value.property())) {
+            //@TODO handle property update
         }
     }
 
     if (keyPath.propagate(name(), depth)) {
-        uint32_t newDepth = keyPath.nextDepth(name(), depth);
+        uint newDepth = keyPath.nextDepth(name(), depth);
         for (auto &child : mContents) {
             child->resolveKeyPath(keyPath, newDepth, value);
         }
@@ -1009,8 +996,8 @@ bool renderer::Group::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
     return true;
 }
 
-bool renderer::Fill::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                    LOTVariant &value)
+bool LOTFillItem::resolveKeyPath(LOTKeyPath &keyPath, uint depth,
+                                 LOTVariant &value)
 {
     if (!keyPath.matches(mModel.name(), depth)) {
         return false;
@@ -1018,14 +1005,14 @@ bool renderer::Fill::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
 
     if (keyPath.fullyResolvesTo(mModel.name(), depth) &&
         fillProp(value.property())) {
-        mModel.filter()->addValue(value);
+        mModel.filter().addValue(value);
         return true;
     }
     return false;
 }
 
-bool renderer::Stroke::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                      LOTVariant &value)
+bool LOTStrokeItem::resolveKeyPath(LOTKeyPath &keyPath, uint depth,
+                                   LOTVariant &value)
 {
     if (!keyPath.matches(mModel.name(), depth)) {
         return false;
@@ -1033,69 +1020,57 @@ bool renderer::Stroke::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
 
     if (keyPath.fullyResolvesTo(mModel.name(), depth) &&
         strokeProp(value.property())) {
-        mModel.filter()->addValue(value);
+        mModel.filter().addValue(value);
         return true;
     }
     return false;
 }
 
-renderer::Group::Group(model::Group *data, VArenaAlloc *allocator,
-                       size_t &contentBudget)
-    : mModel(data)
+LOTContentGroupItem::LOTContentGroupItem(LOTGroupData *data)
+    : LOTContentItem(ContentType::Group), mData(data)
 {
-    addChildren(data, allocator, contentBudget);
+    addChildren(mData);
 }
 
-void renderer::Group::addChildren(model::Group *data, VArenaAlloc *allocator,
-                                  size_t &contentBudget)
+void LOTContentGroupItem::addChildren(LOTGroupData *data)
 {
     if (!data) return;
 
-    if (!data->mChildren.empty()) mContents.reserve(data->mChildren.size());
-
-    // keep the content in back-to-front order.
-    // as lottie model keeps it in front-to-back order.
-    for (auto it = data->mChildren.crbegin(); it != data->mChildren.rend();
-         ++it) {
-        size_t cost = contentItemCost(*it);
-        if (cost > contentBudget) {
-            vWarning << "Max shape content budget ("
-                     << kMaxShapeContentBudget << ") exceeded, dropping content item";
-            continue;
-        }
-        contentBudget -= cost;
-
-        auto content = createContentItem(*it, allocator, contentBudget);
+    for (auto &i : data->mChildren) {
+        auto content = LOTShapeLayerItem::createContentItem(i.get());
         if (content) {
-            mContents.push_back(content);
+            content->setParent(this);
+            mContents.push_back(std::move(content));
         }
     }
+
+    // keep the content in back-to-front order.
+    std::reverse(mContents.begin(), mContents.end());
 }
 
-void renderer::Group::update(int frameNo, const VMatrix &parentMatrix,
-                             float parentAlpha, const DirtyFlag &flag)
+void LOTContentGroupItem::update(int frameNo, const VMatrix &parentMatrix,
+                                 float parentAlpha, const DirtyFlag &flag)
 {
+    float     alpha = parentAlpha;
     DirtyFlag newFlag = flag;
-    float     alpha;
 
-    if (mModel.hasModel() && mModel.transform()) {
-        VMatrix m = mModel.matrix(frameNo);
-
+    if (mData && mData->mTransform) {
+        VMatrix m = mData->mTransform->matrix(frameNo);
         m *= parentMatrix;
-        if (!(flag & DirtyFlagBit::Matrix) && !mModel.transform()->isStatic() &&
+
+        if (!(flag & DirtyFlagBit::Matrix) && !mData->mTransform->isStatic() &&
             (m != mMatrix)) {
             newFlag |= DirtyFlagBit::Matrix;
         }
 
         mMatrix = m;
 
-        alpha = parentAlpha * mModel.transform()->opacity(frameNo);
+        alpha *= mData->mTransform->opacity(frameNo);
         if (!vCompare(alpha, parentAlpha)) {
             newFlag |= DirtyFlagBit::Alpha;
         }
     } else {
         mMatrix = parentMatrix;
-        alpha = parentAlpha;
     }
 
     for (const auto &content : mContents) {
@@ -1103,17 +1078,17 @@ void renderer::Group::update(int frameNo, const VMatrix &parentMatrix,
     }
 }
 
-void renderer::Group::applyTrim()
+void LOTContentGroupItem::applyTrim()
 {
     for (auto i = mContents.rbegin(); i != mContents.rend(); ++i) {
-        auto content = (*i);
+        auto content = (*i).get();
         switch (content->type()) {
-        case renderer::Object::Type::Trim: {
-            static_cast<renderer::Trim *>(content)->update();
+        case ContentType::Trim: {
+            static_cast<LOTTrimItem *>(content)->update();
             break;
         }
-        case renderer::Object::Type::Group: {
-            static_cast<renderer::Group *>(content)->applyTrim();
+        case ContentType::Group: {
+            static_cast<LOTContentGroupItem *>(content)->applyTrim();
             break;
         }
         default:
@@ -1122,32 +1097,32 @@ void renderer::Group::applyTrim()
     }
 }
 
-void renderer::Group::renderList(std::vector<VDrawable *> &list)
+void LOTContentGroupItem::renderList(std::vector<VDrawable *> &list)
 {
     for (const auto &content : mContents) {
         content->renderList(list);
     }
 }
 
-void renderer::Group::processPaintItems(std::vector<renderer::Shape *> &list)
+void LOTContentGroupItem::processPaintItems(
+    std::vector<LOTPathDataItem *> &list)
 {
     size_t curOpCount = list.size();
     for (auto i = mContents.rbegin(); i != mContents.rend(); ++i) {
-        auto content = (*i);
+        auto content = (*i).get();
         switch (content->type()) {
-        case renderer::Object::Type::Shape: {
-            auto pathItem = static_cast<renderer::Shape *>(content);
-            pathItem->setParent(this);
-            list.push_back(pathItem);
+        case ContentType::Path: {
+            list.push_back(static_cast<LOTPathDataItem *>(content));
             break;
         }
-        case renderer::Object::Type::Paint: {
-            static_cast<renderer::Paint *>(content)->addPathItems(list,
-                                                                  curOpCount);
+        case ContentType::Paint: {
+            static_cast<LOTPaintDataItem *>(content)->addPathItems(list,
+                                                                   curOpCount);
             break;
         }
-        case renderer::Object::Type::Group: {
-            static_cast<renderer::Group *>(content)->processPaintItems(list);
+        case ContentType::Group: {
+            static_cast<LOTContentGroupItem *>(content)->processPaintItems(
+                list);
             break;
         }
         default:
@@ -1156,24 +1131,23 @@ void renderer::Group::processPaintItems(std::vector<renderer::Shape *> &list)
     }
 }
 
-void renderer::Group::processTrimItems(std::vector<renderer::Shape *> &list)
+void LOTContentGroupItem::processTrimItems(std::vector<LOTPathDataItem *> &list)
 {
     size_t curOpCount = list.size();
     for (auto i = mContents.rbegin(); i != mContents.rend(); ++i) {
-        auto content = (*i);
+        auto content = (*i).get();
 
         switch (content->type()) {
-        case renderer::Object::Type::Shape: {
-            list.push_back(static_cast<renderer::Shape *>(content));
+        case ContentType::Path: {
+            list.push_back(static_cast<LOTPathDataItem *>(content));
             break;
         }
-        case renderer::Object::Type::Trim: {
-            static_cast<renderer::Trim *>(content)->addPathItems(list,
-                                                                 curOpCount);
+        case ContentType::Trim: {
+            static_cast<LOTTrimItem *>(content)->addPathItems(list, curOpCount);
             break;
         }
-        case renderer::Object::Type::Group: {
-            static_cast<renderer::Group *>(content)->processTrimItems(list);
+        case ContentType::Group: {
+            static_cast<LOTContentGroupItem *>(content)->processTrimItems(list);
             break;
         }
         default:
@@ -1183,26 +1157,21 @@ void renderer::Group::processTrimItems(std::vector<renderer::Shape *> &list)
 }
 
 /*
- * renderer::Shape uses 2 path objects for path object reuse.
+ * LOTPathDataItem uses 3 path objects for path object reuse.
  * mLocalPath -  keeps track of the local path of the item before
  * applying path operation and transformation.
  * mTemp - keeps a referece to the mLocalPath and can be updated by the
  *          path operation objects(trim, merge path),
- * We update the DirtyPath flag if the path needs to be updated again
- * beacuse of local path or matrix or some path operation has changed which
- * affects the final path.
- * The PaintObject queries the dirty flag to check if it needs to compute the
- * final path again and calls finalPath() api to do the same.
- * finalPath() api passes a result Object so that we keep only one copy of
- * the path object in the paintItem (for memory efficiency).
- *   NOTE: As path objects are COW objects we have to be
+ *  mFinalPath - it takes a deep copy of the intermediate path(mTemp) each time
+ *  when the path is dirty(so if path changes every frame we don't realloc just
+ * copy to the final path). NOTE: As path objects are COW objects we have to be
  * carefull about the refcount so that we don't generate deep copy while
  * modifying the path objects.
  */
-void renderer::Shape::update(int              frameNo, const VMatrix &, float,
+void LOTPathDataItem::update(int              frameNo, const VMatrix &, float,
                              const DirtyFlag &flag)
 {
-    mDirtyPath = false;
+    mPathChanged = false;
 
     // 1. update the local path if needed
     if (hasChanged(frameNo)) {
@@ -1211,34 +1180,40 @@ void renderer::Shape::update(int              frameNo, const VMatrix &, float,
         mTemp = VPath();
 
         updatePath(mLocalPath, frameNo);
-        mDirtyPath = true;
+        mPathChanged = true;
+        mNeedUpdate = true;
     }
     // 2. keep a reference path in temp in case there is some
     // path operation like trim which will update the path.
     // we don't want to update the local path.
     mTemp = mLocalPath;
 
-    // 3. mark the path dirty if matrix has changed.
-    if (flag & DirtyFlagBit::Matrix) {
-        mDirtyPath = true;
+    // 3. compute the final path with parentMatrix
+    if ((flag & DirtyFlagBit::Matrix) || mPathChanged) {
+        mPathChanged = true;
     }
 }
 
-void renderer::Shape::finalPath(VPath &result)
+const VPath &LOTPathDataItem::finalPath()
 {
-    result.addPath(mTemp, static_cast<renderer::Group *>(parent())->matrix());
+    if (mPathChanged || mNeedUpdate) {
+        mFinalPath.clone(mTemp);
+        mFinalPath.transform(
+            static_cast<LOTContentGroupItem *>(parent())->matrix());
+        mNeedUpdate = false;
+    }
+    return mFinalPath;
+}
+LOTRectItem::LOTRectItem(LOTRectData *data)
+    : LOTPathDataItem(data->isStatic()), mData(data)
+{
 }
 
-renderer::Rect::Rect(model::Rect *data)
-    : renderer::Shape(data->isStatic()), mData(data)
-{
-}
-
-void renderer::Rect::updatePath(VPath &path, int frameNo)
+void LOTRectItem::updatePath(VPath &path, int frameNo)
 {
     VPointF pos = mData->mPos.value(frameNo);
     VPointF size = mData->mSize.value(frameNo);
-    float   roundness = mData->roundness(frameNo);
+    float   roundness = mData->mRound.value(frameNo);
     VRectF  r(pos.x() - size.x() / 2, pos.y() - size.y() / 2, size.x(),
              size.y());
 
@@ -1246,12 +1221,12 @@ void renderer::Rect::updatePath(VPath &path, int frameNo)
     path.addRoundRect(r, roundness, mData->direction());
 }
 
-renderer::Ellipse::Ellipse(model::Ellipse *data)
-    : renderer::Shape(data->isStatic()), mData(data)
+LOTEllipseItem::LOTEllipseItem(LOTEllipseData *data)
+    : LOTPathDataItem(data->isStatic()), mData(data)
 {
 }
 
-void renderer::Ellipse::updatePath(VPath &path, int frameNo)
+void LOTEllipseItem::updatePath(VPath &path, int frameNo)
 {
     VPointF pos = mData->mPos.value(frameNo);
     VPointF size = mData->mSize.value(frameNo);
@@ -1262,22 +1237,22 @@ void renderer::Ellipse::updatePath(VPath &path, int frameNo)
     path.addOval(r, mData->direction());
 }
 
-renderer::Path::Path(model::Path *data)
-    : renderer::Shape(data->isStatic()), mData(data)
+LOTShapeItem::LOTShapeItem(LOTShapeData *data)
+    : LOTPathDataItem(data->isStatic()), mData(data)
 {
 }
 
-void renderer::Path::updatePath(VPath &path, int frameNo)
+void LOTShapeItem::updatePath(VPath &path, int frameNo)
 {
-    mData->mShape.value(frameNo, path);
+    mData->mShape.value(frameNo).toPath(path);
 }
 
-renderer::Polystar::Polystar(model::Polystar *data)
-    : renderer::Shape(data->isStatic()), mData(data)
+LOTPolystarItem::LOTPolystarItem(LOTPolystarData *data)
+    : LOTPathDataItem(data->isStatic()), mData(data)
 {
 }
 
-void renderer::Polystar::updatePath(VPath &path, int frameNo)
+void LOTPolystarItem::updatePath(VPath &path, int frameNo)
 {
     VPointF pos = mData->mPos.value(frameNo);
     float   points = mData->mPointCount.value(frameNo);
@@ -1290,7 +1265,7 @@ void renderer::Polystar::updatePath(VPath &path, int frameNo)
     path.reset();
     VMatrix m;
 
-    if (mData->mPolyType == model::Polystar::PolyType::Star) {
+    if (mData->mPolyType == LOTPolystarData::PolyType::Star) {
         path.addPolystar(points, innerRadius, outerRadius, innerRoundness,
                          outerRoundness, 0.0, 0.0, 0.0, mData->direction());
     } else {
@@ -1307,16 +1282,23 @@ void renderer::Polystar::updatePath(VPath &path, int frameNo)
  * PaintData Node handling
  *
  */
-renderer::Paint::Paint(bool staticContent) : mStaticContent(staticContent) {}
-
-void renderer::Paint::update(int frameNo, const VMatrix &parentMatrix,
-                             float parentAlpha, const DirtyFlag & /*flag*/)
+LOTPaintDataItem::LOTPaintDataItem(bool staticContent)
+    : LOTContentItem(ContentType::Paint), mStaticContent(staticContent)
 {
-    mRenderNodeUpdate = true;
-    mContentToRender = updateContent(frameNo, parentMatrix, parentAlpha);
 }
 
-void renderer::Paint::updateRenderNode()
+void LOTPaintDataItem::update(int   frameNo, const VMatrix & /*parentMatrix*/,
+                              float parentAlpha, const DirtyFlag &flag)
+{
+    mRenderNodeUpdate = true;
+    mParentAlpha = parentAlpha;
+    mFlag = flag;
+    mFrameNo = frameNo;
+
+    updateContent(frameNo);
+}
+
+void LOTPaintDataItem::updateRenderNode()
 {
     bool dirty = false;
     for (auto &i : mPathItems) {
@@ -1328,8 +1310,9 @@ void renderer::Paint::updateRenderNode()
 
     if (dirty) {
         mPath.reset();
-        for (const auto &i : mPathItems) {
-            i->finalPath(mPath);
+
+        for (auto &i : mPathItems) {
+            mPath.addPath(i->finalPath());
         }
         mDrawable.setPath(mPath);
     } else {
@@ -1338,166 +1321,145 @@ void renderer::Paint::updateRenderNode()
     }
 }
 
-void renderer::Paint::renderList(std::vector<VDrawable *> &list)
+void LOTPaintDataItem::renderList(std::vector<VDrawable *> &list)
 {
     if (mRenderNodeUpdate) {
         updateRenderNode();
+        LOTPaintDataItem::updateRenderNode();
         mRenderNodeUpdate = false;
     }
-
-    // Q: Why we even update the final path if we don't have content
-    // to render ?
-    // Ans: We update the render nodes because we will loose the
-    // dirty path information at end of this frame.
-    // so if we return early without updating the final path.
-    // in the subsequent frame when we have content to render but
-    // we may not able to update our final path properly as we
-    // don't know what paths got changed in between.
-    if (mContentToRender) list.push_back(&mDrawable);
+    list.push_back(&mDrawable);
 }
 
-void renderer::Paint::addPathItems(std::vector<renderer::Shape *> &list,
-                                   size_t                          startOffset)
+void LOTPaintDataItem::addPathItems(std::vector<LOTPathDataItem *> &list,
+                                    size_t                          startOffset)
 {
     std::copy(list.begin() + startOffset, list.end(),
               back_inserter(mPathItems));
 }
 
-renderer::Fill::Fill(model::Fill *data)
-    : renderer::Paint(data->isStatic()), mModel(data)
+LOTFillItem::LOTFillItem(LOTFillData *data)
+    : LOTPaintDataItem(data->isStatic()), mModel(data)
 {
-    mDrawable.setName(mModel.name());
 }
 
-bool renderer::Fill::updateContent(int frameNo, const VMatrix &, float alpha)
+void LOTFillItem::updateContent(int frameNo)
 {
-    auto combinedAlpha = alpha * mModel.opacity(frameNo);
-    auto color = mModel.color(frameNo).toColor(combinedAlpha);
+    mColor = mModel.color(frameNo).toColor(mModel.opacity(frameNo));
+}
 
+void LOTFillItem::updateRenderNode()
+{
+    VColor color = mColor;
+
+    color.setAlpha(uchar(color.a * parentAlpha()));
     VBrush brush(color);
     mDrawable.setBrush(brush);
     mDrawable.setFillRule(mModel.fillRule());
-
-    return !color.isTransparent();
 }
 
-renderer::GradientFill::GradientFill(model::GradientFill *data)
-    : renderer::Paint(data->isStatic()), mData(data)
+LOTGFillItem::LOTGFillItem(LOTGFillData *data)
+    : LOTPaintDataItem(data->isStatic()), mData(data)
 {
-    mDrawable.setName(mData->name());
 }
 
-bool renderer::GradientFill::updateContent(int frameNo, const VMatrix &matrix,
-                                           float alpha)
+void LOTGFillItem::updateContent(int frameNo)
 {
-    float combinedAlpha = alpha * mData->opacity(frameNo);
-
+    mAlpha = mData->opacity(frameNo);
     mData->update(mGradient, frameNo);
-    mGradient->setAlpha(combinedAlpha);
-    mGradient->mMatrix = matrix;
+    mGradient->mMatrix = static_cast<LOTContentGroupItem *>(parent())->matrix();
+    mFillRule = mData->fillRule();
+}
+
+void LOTGFillItem::updateRenderNode()
+{
+    mGradient->setAlpha(mAlpha * parentAlpha());
     mDrawable.setBrush(VBrush(mGradient.get()));
-    mDrawable.setFillRule(mData->fillRule());
-
-    return !vIsZero(combinedAlpha);
+    mDrawable.setFillRule(mFillRule);
 }
 
-renderer::Stroke::Stroke(model::Stroke *data)
-    : renderer::Paint(data->isStatic()), mModel(data)
+LOTStrokeItem::LOTStrokeItem(LOTStrokeData *data)
+    : LOTPaintDataItem(data->isStatic()), mModel(data){}
+
+void LOTStrokeItem::updateContent(int frameNo)
 {
-    mDrawable.setName(mModel.name());
-    if (mModel.hasDashInfo()) {
-        mDrawable.setType(VDrawable::Type::StrokeWithDash);
-    } else {
-        mDrawable.setType(VDrawable::Type::Stroke);
-    }
+    mColor = mModel.color(frameNo).toColor(mModel.opacity(frameNo));
+    mWidth = mModel.strokeWidth(frameNo);
+    if (mModel.hasDashInfo()) mModel.getDashInfo(frameNo, mDashInfo);
 }
 
-static vthread_local std::vector<float> Dash_Vector;
-
-bool renderer::Stroke::updateContent(int frameNo, const VMatrix &matrix,
-                                     float alpha)
+static float getScale(const VMatrix &matrix)
 {
-    auto combinedAlpha = alpha * mModel.opacity(frameNo);
-    auto color = mModel.color(frameNo).toColor(combinedAlpha);
+    constexpr float SQRT_2 = 1.41421f;
+    VPointF         p1(0, 0);
+    VPointF         p2(SQRT_2, SQRT_2);
+    p1 = matrix.map(p1);
+    p2 = matrix.map(p2);
+    VPointF final = p2 - p1;
 
+    return std::sqrt(final.x() * final.x() + final.y() * final.y()) / 2.0f;
+}
+
+void LOTStrokeItem::updateRenderNode()
+{
+    VColor color = mColor;
+
+    color.setAlpha(uchar(color.a * parentAlpha()));
     VBrush brush(color);
     mDrawable.setBrush(brush);
-    float scale = matrix.scale();
+    float scale =
+        getScale(static_cast<LOTContentGroupItem *>(parent())->matrix());
     mDrawable.setStrokeInfo(mModel.capStyle(), mModel.joinStyle(),
-                            mModel.miterLimit(),
-                            mModel.strokeWidth(frameNo) * scale);
+                            mModel.miterLimit(), mWidth * scale);
 
-    if (mModel.hasDashInfo()) {
-        Dash_Vector.clear();
-        mModel.getDashInfo(frameNo, Dash_Vector);
-        if (!Dash_Vector.empty()) {
-            for (auto &elm : Dash_Vector) elm *= scale;
-            mDrawable.setDashInfo(Dash_Vector);
-        }
-    }
-
-    return !color.isTransparent();
-}
-
-renderer::GradientStroke::GradientStroke(model::GradientStroke *data)
-    : renderer::Paint(data->isStatic()), mData(data)
-{
-    mDrawable.setName(mData->name());
-    if (mData->hasDashInfo()) {
-        mDrawable.setType(VDrawable::Type::StrokeWithDash);
-    } else {
-        mDrawable.setType(VDrawable::Type::Stroke);
+    if (!mDashInfo.empty()) {
+        for (auto &elm : mDashInfo) elm *= scale;
+        mDrawable.setDashInfo(mDashInfo);
     }
 }
 
-bool renderer::GradientStroke::updateContent(int frameNo, const VMatrix &matrix,
-                                             float alpha)
-{
-    float combinedAlpha = alpha * mData->opacity(frameNo);
+LOTGStrokeItem::LOTGStrokeItem(LOTGStrokeData *data)
+    : LOTPaintDataItem(data->isStatic()), mData(data){}
 
+void LOTGStrokeItem::updateContent(int frameNo)
+{
+    mAlpha = mData->opacity(frameNo);
     mData->update(mGradient, frameNo);
-    mGradient->setAlpha(combinedAlpha);
-    mGradient->mMatrix = matrix;
-    auto scale = mGradient->mMatrix.scale();
-    mDrawable.setBrush(VBrush(mGradient.get()));
-    mDrawable.setStrokeInfo(mData->capStyle(), mData->joinStyle(),
-                            mData->miterLimit(), mData->width(frameNo) * scale);
+    mGradient->mMatrix = static_cast<LOTContentGroupItem *>(parent())->matrix();
+    mCap = mData->capStyle();
+    mJoin = mData->joinStyle();
+    mMiterLimit = mData->miterLimit();
+    mWidth = mData->width(frameNo);
 
-    if (mData->hasDashInfo()) {
-        Dash_Vector.clear();
-        mData->getDashInfo(frameNo, Dash_Vector);
-        if (!Dash_Vector.empty()) {
-            for (auto &elm : Dash_Vector) elm *= scale;
-            mDrawable.setDashInfo(Dash_Vector);
-        }
-    }
-
-    return !vIsZero(combinedAlpha);
+    if (mData->hasDashInfo()) mData->getDashInfo(frameNo, mDashInfo);
 }
 
-bool renderer::Trim::resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                      LOTVariant &value)
+void LOTGStrokeItem::updateRenderNode()
 {
-    if (!keyPath.matches(mModel.name(), depth)) {
-        return false;
-    }
+    float scale = getScale(mGradient->mMatrix);
+    mGradient->setAlpha(mAlpha * parentAlpha());
+    mDrawable.setBrush(VBrush(mGradient.get()));
+    mDrawable.setStrokeInfo(mCap, mJoin, mMiterLimit, mWidth * scale);
 
-    if (keyPath.fullyResolvesTo(mModel.name(), depth) &&
-        trimProp(value.property())) {
-        mModel.filter()->addValue(value);
-        return true;
+    if (!mDashInfo.empty()) {
+        for (auto &elm : mDashInfo) elm *= scale;
+        mDrawable.setDashInfo(mDashInfo);
     }
-    return false;
 }
 
-void renderer::Trim::update(int frameNo, const VMatrix & /*parentMatrix*/,
-                            float /*parentAlpha*/, const DirtyFlag & /*flag*/)
+LOTTrimItem::LOTTrimItem(LOTTrimData *data)
+    : LOTContentItem(ContentType::Trim), mData(data)
+{
+}
+
+void LOTTrimItem::update(int frameNo, const VMatrix & /*parentMatrix*/,
+                         float /*parentAlpha*/, const DirtyFlag & /*flag*/)
 {
     mDirty = false;
 
     if (mCache.mFrameNo == frameNo) return;
 
-    model::Trim::Segment segment = mModel.segment(frameNo);
+    LOTTrimData::Segment segment = mData->segment(frameNo);
 
     if (!(vCompare(mCache.mSegment.start, segment.start) &&
           vCompare(mCache.mSegment.end, segment.end))) {
@@ -1507,7 +1469,7 @@ void renderer::Trim::update(int frameNo, const VMatrix & /*parentMatrix*/,
     mCache.mFrameNo = frameNo;
 }
 
-void renderer::Trim::update()
+void LOTTrimItem::update()
 {
     // when both path and trim are not dirty
     if (!(mDirty || pathDirty())) return;
@@ -1526,12 +1488,14 @@ void renderer::Trim::update()
         return;
     }
 
-    if (mData->type() == model::Trim::TrimType::Simultaneously) {
+    if (mData->type() == LOTTrimData::TrimType::Simultaneously) {
         for (auto &i : mPathItems) {
-            mPathMesure.setRange(mCache.mSegment.start, mCache.mSegment.end);
-            i->updatePath(mPathMesure.trim(i->localPath()));
+            VPathMesure pm;
+            pm.setStart(mCache.mSegment.start);
+            pm.setEnd(mCache.mSegment.end);
+            i->updatePath(pm.trim(i->localPath()));
         }
-    } else {  // model::Trim::TrimType::Individually
+    } else {  // LOTTrimData::TrimType::Individually
         float totalLength = 0.0;
         for (auto &i : mPathItems) {
             totalLength += i->localPath().length();
@@ -1563,8 +1527,11 @@ void renderer::Trim::update()
                     local_start /= len;
                     float local_end = curLen + len < end ? len : end - curLen;
                     local_end /= len;
-                    mPathMesure.setRange(local_start, local_end);
-                    i->updatePath(mPathMesure.trim(i->localPath()));
+                    VPathMesure pm;
+                    pm.setStart(local_start);
+                    pm.setEnd(local_end);
+                    VPath p = pm.trim(i->localPath());
+                    i->updatePath(p);
                     curLen += len;
                 }
             }
@@ -1572,40 +1539,29 @@ void renderer::Trim::update()
     }
 }
 
-void renderer::Trim::addPathItems(std::vector<renderer::Shape *> &list,
-                                  size_t                          startOffset)
+void LOTTrimItem::addPathItems(std::vector<LOTPathDataItem *> &list,
+                               size_t                          startOffset)
 {
     std::copy(list.begin() + startOffset, list.end(),
               back_inserter(mPathItems));
 }
 
-renderer::Repeater::Repeater(model::Repeater *data, VArenaAlloc *allocator,
-                             size_t &contentBudget)
-    : mRepeaterData(data)
+LOTRepeaterItem::LOTRepeaterItem(LOTRepeaterData *data) : mRepeaterData(data)
 {
     assert(mRepeaterData->content());
 
-    int maxCopies = mRepeaterData->maxCopies();
+    mCopies = mRepeaterData->maxCopies();
 
-
-    for (int i = 0; i < maxCopies; i++) {
-        if (contentBudget == 0) {
-            vWarning << "Max shape content budget (" << kMaxShapeContentBudget
-                     << ") exceeded, clamping repeater copies to " << i;
-            break;
-        }
-        --contentBudget;  // charge for this copy's own group wrapper
-
-        auto content = allocator->make<renderer::Group>(
-            mRepeaterData->content(), allocator, contentBudget);
-        // content->setParent(this);
-        mContents.push_back(content);
+    for (int i = 0; i < mCopies; i++) {
+        auto content =
+            std::make_unique<LOTContentGroupItem>(mRepeaterData->content());
+        content->setParent(this);
+        mContents.push_back(std::move(content));
     }
-    mCopies = int(mContents.size());
 }
 
-void renderer::Repeater::update(int frameNo, const VMatrix &parentMatrix,
-                                float parentAlpha, const DirtyFlag &flag)
+void LOTRepeaterItem::update(int frameNo, const VMatrix &parentMatrix,
+                             float parentAlpha, const DirtyFlag &flag)
 {
     DirtyFlag newFlag = flag;
 
@@ -1640,8 +1596,144 @@ void renderer::Repeater::update(int frameNo, const VMatrix &parentMatrix,
     }
 }
 
-void renderer::Repeater::renderList(std::vector<VDrawable *> &list)
+void LOTRepeaterItem::renderList(std::vector<VDrawable *> &list)
 {
     if (mHidden) return;
-    return renderer::Group::renderList(list);
+    return LOTContentGroupItem::renderList(list);
+}
+
+static void updateGStops(LOTNode *n, const VGradient *grad)
+{
+    if (grad->mStops.size() != n->mGradient.stopCount) {
+        if (n->mGradient.stopCount) free(n->mGradient.stopPtr);
+        n->mGradient.stopCount = grad->mStops.size();
+        n->mGradient.stopPtr = (LOTGradientStop *)malloc(
+            n->mGradient.stopCount * sizeof(LOTGradientStop));
+    }
+
+    LOTGradientStop *ptr = n->mGradient.stopPtr;
+    for (const auto &i : grad->mStops) {
+        ptr->pos = i.first;
+        ptr->a = uchar(i.second.alpha() * grad->alpha());
+        ptr->r = i.second.red();
+        ptr->g = i.second.green();
+        ptr->b = i.second.blue();
+        ptr++;
+    }
+}
+
+void LOTDrawable::sync()
+{
+    if (!mCNode) {
+        mCNode = std::make_unique<LOTNode>();
+        mCNode->mGradient.stopPtr = nullptr;
+        mCNode->mGradient.stopCount = 0;
+    }
+
+    mCNode->mFlag = ChangeFlagNone;
+    if (mFlag & DirtyState::None) return;
+
+    if (mFlag & DirtyState::Path) {
+        if (!mStroke.mDash.empty()) {
+            VDasher dasher(mStroke.mDash.data(), mStroke.mDash.size());
+            mPath = dasher.dashed(mPath);
+        }
+        const std::vector<VPath::Element> &elm = mPath.elements();
+        const std::vector<VPointF> &       pts = mPath.points();
+        const float *ptPtr = reinterpret_cast<const float *>(pts.data());
+        const char * elmPtr = reinterpret_cast<const char *>(elm.data());
+        mCNode->mPath.elmPtr = elmPtr;
+        mCNode->mPath.elmCount = elm.size();
+        mCNode->mPath.ptPtr = ptPtr;
+        mCNode->mPath.ptCount = 2 * pts.size();
+        mCNode->mFlag |= ChangeFlagPath;
+    }
+
+    if (mStroke.enable) {
+        mCNode->mStroke.width = mStroke.width;
+        mCNode->mStroke.miterLimit = mStroke.miterLimit;
+        mCNode->mStroke.enable = 1;
+
+        switch (mStroke.cap) {
+        case CapStyle::Flat:
+            mCNode->mStroke.cap = LOTCapStyle::CapFlat;
+            break;
+        case CapStyle::Square:
+            mCNode->mStroke.cap = LOTCapStyle::CapSquare;
+            break;
+        case CapStyle::Round:
+            mCNode->mStroke.cap = LOTCapStyle::CapRound;
+            break;
+        }
+
+        switch (mStroke.join) {
+        case JoinStyle::Miter:
+            mCNode->mStroke.join = LOTJoinStyle::JoinMiter;
+            break;
+        case JoinStyle::Bevel:
+            mCNode->mStroke.join = LOTJoinStyle::JoinBevel;
+            break;
+        case JoinStyle::Round:
+            mCNode->mStroke.join = LOTJoinStyle::JoinRound;
+            break;
+        default:
+            mCNode->mStroke.join = LOTJoinStyle::JoinMiter;
+            break;
+        }
+    } else {
+        mCNode->mStroke.enable = 0;
+    }
+
+    switch (mFillRule) {
+    case FillRule::EvenOdd:
+        mCNode->mFillRule = LOTFillRule::FillEvenOdd;
+        break;
+    default:
+        mCNode->mFillRule = LOTFillRule::FillWinding;
+        break;
+    }
+
+    switch (mBrush.type()) {
+    case VBrush::Type::Solid:
+        mCNode->mBrushType = LOTBrushType::BrushSolid;
+        mCNode->mColor.r = mBrush.mColor.r;
+        mCNode->mColor.g = mBrush.mColor.g;
+        mCNode->mColor.b = mBrush.mColor.b;
+        mCNode->mColor.a = mBrush.mColor.a;
+        break;
+    case VBrush::Type::LinearGradient: {
+        mCNode->mBrushType = LOTBrushType::BrushGradient;
+        mCNode->mGradient.type = LOTGradientType::GradientLinear;
+        VPointF s = mBrush.mGradient->mMatrix.map(
+            {mBrush.mGradient->linear.x1, mBrush.mGradient->linear.y1});
+        VPointF e = mBrush.mGradient->mMatrix.map(
+            {mBrush.mGradient->linear.x2, mBrush.mGradient->linear.y2});
+        mCNode->mGradient.start.x = s.x();
+        mCNode->mGradient.start.y = s.y();
+        mCNode->mGradient.end.x = e.x();
+        mCNode->mGradient.end.y = e.y();
+        updateGStops(mCNode.get(), mBrush.mGradient);
+        break;
+    }
+    case VBrush::Type::RadialGradient: {
+        mCNode->mBrushType = LOTBrushType::BrushGradient;
+        mCNode->mGradient.type = LOTGradientType::GradientRadial;
+        VPointF c = mBrush.mGradient->mMatrix.map(
+            {mBrush.mGradient->radial.cx, mBrush.mGradient->radial.cy});
+        VPointF f = mBrush.mGradient->mMatrix.map(
+            {mBrush.mGradient->radial.fx, mBrush.mGradient->radial.fy});
+        mCNode->mGradient.center.x = c.x();
+        mCNode->mGradient.center.y = c.y();
+        mCNode->mGradient.focal.x = f.x();
+        mCNode->mGradient.focal.y = f.y();
+
+        float scale = getScale(mBrush.mGradient->mMatrix);
+        mCNode->mGradient.cradius = mBrush.mGradient->radial.cradius * scale;
+        mCNode->mGradient.fradius = mBrush.mGradient->radial.fradius * scale;
+        updateGStops(mCNode.get(), mBrush.mGradient);
+        break;
+    }
+    default:
+        break;
+    }
 }

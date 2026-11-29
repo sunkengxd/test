@@ -1,15 +1,18 @@
-# rlottie (vendored)
+# rlottie (vendored, Telegram's fork)
 
-Source: https://github.com/Samsung/rlottie at commit `ea06d2f29ba01b8d06c00a838d107f5e484ae59b`.
+Source: https://github.com/TelegramMessenger/rlottie at commit `53c9679069eb6b6513ccc3c892ef4f4a760658da`.
 
-Copied `inc/`, `src/` (minus `src/wasm`, build files and the ARM NEON assembly), `COPYING` and `licenses/`.
-`config/config.h` replaces the CMake-generated header; `inc/module.modulemap` exposes only the C API to Swift.
+Telegram's fork, not upstream Samsung/rlottie: Telegram's animated emoji, stickers and reaction animations
+are made against it, and upstream renders many of them wrong (missing fills and whole layers; measured in
+this repo's history: upstream drew about half of the hand-wave emoji and nothing of others mid-animation).
 
-## Local patch
+Copied `inc/`, `src/` (minus build files, the 32-bit ARM NEON assembly, and `stb_image.cpp`; image
+layers are disabled via `LOTTIE_IMAGE_MODULE_DISABLED` in `src/vector/config.h`), `COPYING`, `licenses/`.
+`inc/module.modulemap` exposes only the C API to Swift.
 
-rlottie's NEON fast path calls hand-written 32-bit ARM assembly (`pixman-arm-neon-asm.S`) whenever the
-compiler defines `__ARM_NEON__`, which Apple's arm64 clang always does. That assembly doesn't build for arm64,
-so the three guards in `src/vector/vdrawhelper{,_common,_neon}.cpp` test `RLOTTIE_USE_ARM_NEON_ASM` instead
-(never defined), keeping the portable C path, which clang auto-vectorizes. Re-apply after updating.
+## Local patches (re-apply after updating)
 
-To update: re-copy those folders from a newer commit, repeat the deletions above and update the hash here.
+- `src/vector/vdrawhelper_neon.cpp`: guard is `__ARM_NEON__ && !LOTTIE_DISABLE_ARM_NEON` like the rest of
+  the fork, so the NEON assembly (which isn't built for arm64) is never referenced. The package defines
+  `LOTTIE_DISABLE_ARM_NEON`; the portable C path is auto-vectorized by clang.
+- `src/vector/vrle.cpp`: `#include <limits>` (only pulled in indirectly by some standard libraries).

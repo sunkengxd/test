@@ -1,80 +1,80 @@
 /*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in
- all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
 
 #include "vrle.h"
+#include <limits>
 #include <vrect.h>
 #include <algorithm>
 #include <array>
 #include <cstdlib>
-#include <cstring>
-#include <limits>
 #include <vector>
 #include "vdebug.h"
 #include "vglobal.h"
+#include "vregion.h"
 
 V_BEGIN_NAMESPACE
 
-static constexpr size_t SpanBatchSize = 256;
-using Result = std::array<VRle::Span, SpanBatchSize>;
+enum class Operation { Add, Xor };
 
-using rle_view = VRle::View;
-static size_t _opGeneric(rle_view &a, rle_view &b, Result &result,
-                         VRle::Data::Op op);
-static size_t _opIntersect(const VRect &, rle_view &, Result &);
-static size_t _opIntersect(rle_view &, rle_view &, Result &);
+struct VRleHelper {
+    size_t      alloc{0};
+    size_t      size{0};
+    VRle::Span *spans{nullptr};
+};
+static void rleIntersectWithRle(VRleHelper *, int, int, VRleHelper *,
+                                VRleHelper *);
+static void rleIntersectWithRect(const VRect &, VRleHelper *, VRleHelper *);
+static void rleOpGeneric(VRleHelper *, VRleHelper *, VRleHelper *,
+                         Operation op);
+static void rleSubstractWithRle(VRleHelper *, VRleHelper *, VRleHelper *);
 
-static inline uint8_t divBy255(int x)
+static inline uchar divBy255(int x)
 {
     return (x + (x >> 8) + 0x80) >> 8;
 }
 
-inline static void copy(const VRle::Span *span, size_t count,
-                        std::vector<VRle::Span> &v)
+inline static void copyArrayToVector(const VRle::Span *span, size_t count,
+                                     std::vector<VRle::Span> &v)
 {
     // make sure enough memory available
     if (v.capacity() < v.size() + count) v.reserve(v.size() + count);
     std::copy(span, span + count, back_inserter(v));
 }
 
-void VRle::Data::addSpan(const VRle::Span *span, size_t count)
+void VRle::VRleData::addSpan(const VRle::Span *span, size_t count)
 {
-    copy(span, count, mSpans);
+    copyArrayToVector(span, count, mSpans);
     mBboxDirty = true;
 }
 
-VRect VRle::Data::bbox() const
+VRect VRle::VRleData::bbox() const
 {
     updateBbox();
     return mBbox;
 }
 
-void VRle::Data::setBbox(const VRect &bbox) const
+void VRle::VRleData::setBbox(const VRect &bbox) const
 {
     mBboxDirty = false;
     mBbox = bbox;
 }
 
-void VRle::Data::reset()
+void VRle::VRleData::reset()
 {
     mSpans.clear();
     mBbox = VRect();
@@ -82,12 +82,12 @@ void VRle::Data::reset()
     mBboxDirty = false;
 }
 
-void VRle::Data::clone(const VRle::Data &o)
+void VRle::VRleData::clone(const VRle::VRleData &o)
 {
     *this = o;
 }
 
-void VRle::Data::translate(const VPoint &p)
+void VRle::VRleData::translate(const VPoint &p)
 {
     // take care of last offset if applied
     mOffset = p - mOffset;
@@ -101,7 +101,7 @@ void VRle::Data::translate(const VPoint &p)
     mBbox.translate(mOffset.x(), mOffset.y());
 }
 
-void VRle::Data::addRect(const VRect &rect)
+void VRle::VRleData::addRect(const VRect &rect)
 {
     int x = rect.left();
     int y = rect.top();
@@ -118,10 +118,10 @@ void VRle::Data::addRect(const VRect &rect)
         span.coverage = 255;
         mSpans.push_back(span);
     }
-    mBbox = rect;
+    updateBbox();
 }
 
-void VRle::Data::updateBbox() const
+void VRle::VRleData::updateBbox() const
 {
     if (!mBboxDirty) return;
 
@@ -144,15 +144,23 @@ void VRle::Data::updateBbox() const
     }
 }
 
-void VRle::Data::operator*=(uint8_t alpha)
+void VRle::VRleData::invert()
 {
+    for (auto &i : mSpans) {
+        i.coverage = 255 - i.coverage;
+    }
+}
+
+void VRle::VRleData::operator*=(uchar alpha)
+{
+    alpha &= 0xff;
     for (auto &i : mSpans) {
         i.coverage = divBy255(i.coverage * alpha);
     }
 }
 
-void VRle::Data::opIntersect(const VRect &r, VRle::VRleSpanCb cb,
-                             void *userData) const
+void VRle::VRleData::opIntersect(const VRect &r, VRle::VRleSpanCb cb,
+                                 void *userData) const
 {
     if (empty()) return;
 
@@ -161,162 +169,206 @@ void VRle::Data::opIntersect(const VRect &r, VRle::VRleSpanCb cb,
         return;
     }
 
-    auto   obj = view();
-    Result result;
+    VRect                       clip = r;
+    VRleHelper                  tresult, tmp_obj;
+    std::array<VRle::Span, 256> array;
+
+    // setup the tresult object
+    tresult.size = array.size();
+    tresult.alloc = array.size();
+    tresult.spans = array.data();
+
+    // setup tmp object
+    tmp_obj.size = mSpans.size();
+    tmp_obj.spans = const_cast<VRle::Span *>(mSpans.data());
+
     // run till all the spans are processed
-    while (obj.size()) {
-        auto count = _opIntersect(r, obj, result);
-        if (count) cb(count, result.data(), userData);
+    while (tmp_obj.size) {
+        rleIntersectWithRect(clip, &tmp_obj, &tresult);
+        if (tresult.size) {
+            cb(tresult.size, tresult.spans, userData);
+        }
+        tresult.size = 0;
     }
 }
 
 // res = a - b;
-void VRle::Data::opSubstract(const VRle::Data &aObj, const VRle::Data &bObj)
+void VRle::VRleData::opSubstract(const VRle::VRleData &a,
+                                 const VRle::VRleData &b)
 {
     // if two rle are disjoint
-    if (!aObj.bbox().intersects(bObj.bbox())) {
-        mSpans = aObj.mSpans;
+    if (!a.bbox().intersects(b.bbox())) {
+        mSpans = a.mSpans;
     } else {
-        auto a = aObj.view();
-        auto b = bObj.view();
+        VRle::Span *      aPtr = const_cast<VRle::Span *>(a.mSpans.data());
+        const VRle::Span *aEnd = a.mSpans.data() + a.mSpans.size();
+        VRle::Span *      bPtr = const_cast<VRle::Span *>(b.mSpans.data());
+        const VRle::Span *bEnd = b.mSpans.data() + b.mSpans.size();
 
-        auto aPtr = a.data();
-        auto aEnd = a.data() + a.size();
-        auto bPtr = b.data();
-        auto bEnd = b.data() + b.size();
-
-        // 1. forward a till it intersects with b
+        // 1. forward till both y intersect
         while ((aPtr != aEnd) && (aPtr->y < bPtr->y)) aPtr++;
-        auto count = aPtr - a.data();
-        if (count) copy(a.data(), count, mSpans);
+        size_t sizeA = size_t(aPtr - a.mSpans.data());
+        if (sizeA) copyArrayToVector(a.mSpans.data(), sizeA, mSpans);
 
-        // 2. forward b till it intersects with a
-        if (aPtr != aEnd)
-            while ((bPtr != bEnd) && (bPtr->y < aPtr->y)) bPtr++;
+        // 2. forward b till it intersect with a.
+        while ((bPtr != bEnd) && (bPtr->y < aPtr->y)) bPtr++;
+        size_t sizeB = size_t(bPtr - b.mSpans.data());
 
-        // update a and b object
-        a = {aPtr, size_t(aEnd - aPtr)};
-        b = {bPtr, size_t(bEnd - bPtr)};
+        // 2. calculate the intersect region
+        VRleHelper                  tresult, aObj, bObj;
+        std::array<VRle::Span, 256> array;
 
-        // 3. calculate the intersect region
-        Result result;
+        // setup the tresult object
+        tresult.size = array.size();
+        tresult.alloc = array.size();
+        tresult.spans = array.data();
+
+        // setup a object
+        aObj.size = a.mSpans.size() - sizeA;
+        aObj.spans = aPtr;
+
+        // setup b object
+        bObj.size = b.mSpans.size() - sizeB;
+        bObj.spans = bPtr;
 
         // run till all the spans are processed
-        while (a.size() && b.size()) {
-            auto count = _opGeneric(a, b, result, Op::Substract);
-            if (count) copy(result.data(), count, mSpans);
+        while (aObj.size && bObj.size) {
+            rleSubstractWithRle(&aObj, &bObj, &tresult);
+            if (tresult.size) {
+                copyArrayToVector(tresult.spans, tresult.size, mSpans);
+            }
+            tresult.size = 0;
         }
-
-        // 4. copy the rest of a
-        if (a.size()) copy(a.data(), a.size(), mSpans);
+        // 3. copy the rest of a
+        if (aObj.size) copyArrayToVector(aObj.spans, aObj.size, mSpans);
     }
 
     mBboxDirty = true;
 }
 
-void VRle::Data::opGeneric(const VRle::Data &aObj, const VRle::Data &bObj,
-                           Op op)
+void VRle::VRleData::opGeneric(const VRle::VRleData &a, const VRle::VRleData &b,
+                               OpCode code)
 {
     // This routine assumes, obj1(span_y) < obj2(span_y).
 
-    auto a = aObj.view();
-    auto b = bObj.view();
-
     // reserve some space for the result vector.
-    mSpans.reserve(a.size() + b.size());
+    mSpans.reserve(a.mSpans.size() + b.mSpans.size());
 
     // if two rle are disjoint
-    if (!aObj.bbox().intersects(bObj.bbox())) {
-        if (a.data()[0].y < b.data()[0].y) {
-            copy(a.data(), a.size(), mSpans);
-            copy(b.data(), b.size(), mSpans);
+    if (!a.bbox().intersects(b.bbox())) {
+        if (a.mSpans[0].y < b.mSpans[0].y) {
+            copyArrayToVector(a.mSpans.data(), a.mSpans.size(), mSpans);
+            copyArrayToVector(b.mSpans.data(), b.mSpans.size(), mSpans);
         } else {
-            copy(b.data(), b.size(), mSpans);
-            copy(a.data(), a.size(), mSpans);
+            copyArrayToVector(b.mSpans.data(), b.mSpans.size(), mSpans);
+            copyArrayToVector(a.mSpans.data(), a.mSpans.size(), mSpans);
         }
     } else {
-        auto aPtr = a.data();
-        auto aEnd = a.data() + a.size();
-        auto bPtr = b.data();
-        auto bEnd = b.data() + b.size();
+        VRle::Span *      aPtr = const_cast<VRle::Span *>(a.mSpans.data());
+        const VRle::Span *aEnd = a.mSpans.data() + a.mSpans.size();
+        VRle::Span *      bPtr = const_cast<VRle::Span *>(b.mSpans.data());
+        const VRle::Span *bEnd = b.mSpans.data() + b.mSpans.size();
 
         // 1. forward a till it intersects with b
         while ((aPtr != aEnd) && (aPtr->y < bPtr->y)) aPtr++;
-
-        auto count = aPtr - a.data();
-        if (count) copy(a.data(), count, mSpans);
+        size_t sizeA = size_t(aPtr - a.mSpans.data());
+        if (sizeA) copyArrayToVector(a.mSpans.data(), sizeA, mSpans);
 
         // 2. forward b till it intersects with a
-        if (aPtr != aEnd)
-            while ((bPtr != bEnd) && (bPtr->y < aPtr->y)) bPtr++;
-
-        count = bPtr - b.data();
-        if (count) copy(b.data(), count, mSpans);
-
-        // update a and b object
-        a = {aPtr, size_t(aEnd - aPtr)};
-        b = {bPtr, size_t(bEnd - bPtr)};
+        while ((bPtr != bEnd) && (bPtr->y < aPtr->y)) bPtr++;
+        size_t sizeB = size_t(bPtr - b.mSpans.data());
+        if (sizeB) copyArrayToVector(b.mSpans.data(), sizeB, mSpans);
 
         // 3. calculate the intersect region
-        Result result;
+        VRleHelper                  tresult, aObj, bObj;
+        std::array<VRle::Span, 256> array;
 
+        // setup the tresult object
+        tresult.size = array.size();
+        tresult.alloc = array.size();
+        tresult.spans = array.data();
+
+        // setup a object
+        aObj.size = a.mSpans.size() - sizeA;
+        aObj.spans = aPtr;
+
+        // setup b object
+        bObj.size = b.mSpans.size() - sizeB;
+        bObj.spans = bPtr;
+
+        Operation op = Operation::Add;
+        switch (code) {
+        case OpCode::Add:
+            op = Operation::Add;
+            break;
+        case OpCode::Xor:
+            op = Operation::Xor;
+            break;
+        }
         // run till all the spans are processed
-        while (a.size() && b.size()) {
-            auto count = _opGeneric(a, b, result, op);
-            if (count) copy(result.data(), count, mSpans);
+        while (aObj.size && bObj.size) {
+            rleOpGeneric(&aObj, &bObj, &tresult, op);
+            if (tresult.size) {
+                copyArrayToVector(tresult.spans, tresult.size, mSpans);
+            }
+            tresult.size = 0;
         }
         // 3. copy the rest
-        if (b.size()) copy(b.data(), b.size(), mSpans);
-        if (a.size()) copy(a.data(), a.size(), mSpans);
+        if (bObj.size) copyArrayToVector(bObj.spans, bObj.size, mSpans);
+        if (aObj.size) copyArrayToVector(aObj.spans, aObj.size, mSpans);
     }
 
-    mBboxDirty = true;
+    // update result bounding box
+    VRegion reg(a.bbox());
+    reg += b.bbox();
+    mBbox = reg.boundingRect();
+    mBboxDirty = false;
 }
 
-static inline V_ALWAYS_INLINE void _opIntersectPrepare(VRle::View &a,
-                                                       VRle::View &b)
+static void rle_cb(size_t count, const VRle::Span *spans, void *userData)
 {
-    auto aPtr = a.data();
-    auto aEnd = a.data() + a.size();
-    auto bPtr = b.data();
-    auto bEnd = b.data() + b.size();
-
-    // 1. advance a till it intersects with b
-    while ((aPtr != aEnd) && (aPtr->y < bPtr->y)) aPtr++;
-
-    // 2. advance b till it intersects with a
-    if (aPtr != aEnd)
-        while ((bPtr != bEnd) && (bPtr->y < aPtr->y)) bPtr++;
-
-    // update a and b object
-    a = {aPtr, size_t(aEnd - aPtr)};
-    b = {bPtr, size_t(bEnd - bPtr)};
+    auto vector = static_cast<std::vector<VRle::Span> *>(userData);
+    copyArrayToVector(spans, count, *vector);
 }
 
-void VRle::Data::opIntersect(VRle::View a, VRle::View b)
+void opIntersectHelper(const VRle::VRleData &obj1, const VRle::VRleData &obj2,
+                       VRle::VRleSpanCb cb, void *userData)
 {
-    _opIntersectPrepare(a, b);
-    Result result;
-    while (a.size()) {
-        auto count = _opIntersect(a, b, result);
-        if (count) copy(result.data(), count, mSpans);
+    VRleHelper                  result, source, clip;
+    std::array<VRle::Span, 256> array;
+
+    // setup the tresult object
+    result.size = array.size();
+    result.alloc = array.size();
+    result.spans = array.data();
+
+    // setup tmp object
+    source.size = obj1.mSpans.size();
+    source.spans = const_cast<VRle::Span *>(obj1.mSpans.data());
+
+    // setup tmp clip object
+    clip.size = obj2.mSpans.size();
+    clip.spans = const_cast<VRle::Span *>(obj2.mSpans.data());
+
+    // run till all the spans are processed
+    while (source.size) {
+        rleIntersectWithRle(&clip, 0, 0, &source, &result);
+        if (result.size) {
+            cb(result.size, result.spans, userData);
+        }
+        result.size = 0;
     }
+}
 
+void VRle::VRleData::opIntersect(const VRle::VRleData &obj1,
+                                 const VRle::VRleData &obj2)
+{
+    opIntersectHelper(obj1, obj2, rle_cb, &mSpans);
     updateBbox();
 }
 
-static void _opIntersect(rle_view a, rle_view b, VRle::VRleSpanCb cb,
-                         void *userData)
-{
-    if (!cb) return;
-
-    _opIntersectPrepare(a, b);
-    Result result;
-    while (a.size()) {
-        auto count = _opIntersect(a, b, result);
-        if (count) cb(count, result.data(), userData);
-    }
-}
+#define VMIN(a, b) ((a) < (b) ? (a) : (b))
+#define VMAX(a, b) ((a) > (b) ? (a) : (b))
 
 /*
  * This function will clip a rle list with another rle object
@@ -328,34 +380,35 @@ static void _opIntersect(rle_view a, rle_view b, VRle::VRleSpanCb cb,
  *       that are yet to be processed as well as the tpm_clip object
  *       with the unprocessed clip spans.
  */
-
-static size_t _opIntersect(rle_view &obj, rle_view &clip, Result &result)
+static void rleIntersectWithRle(VRleHelper *tmp_clip, int clip_offset_x,
+                                int clip_offset_y, VRleHelper *tmp_obj,
+                                VRleHelper *result)
 {
-    auto out = result.data();
-    auto available = result.max_size();
-    auto spans = obj.data();
-    auto end = obj.data() + obj.size();
-    auto clipSpans = clip.data();
-    auto clipEnd = clip.data() + clip.size();
-    int  sx1, sx2, cx1, cx2, x, len;
+    VRle::Span *out = result->spans;
+    size_t      available = result->alloc;
+    VRle::Span *spans = tmp_obj->spans;
+    VRle::Span *end = tmp_obj->spans + tmp_obj->size;
+    VRle::Span *clipSpans = tmp_clip->spans;
+    VRle::Span *clipEnd = tmp_clip->spans + tmp_clip->size;
+    int         sx1, sx2, cx1, cx2, x, len;
 
     while (available && spans < end) {
         if (clipSpans >= clipEnd) {
             spans = end;
             break;
         }
-        if (clipSpans->y > spans->y) {
+        if ((clipSpans->y + clip_offset_y) > spans->y) {
             ++spans;
             continue;
         }
-        if (spans->y != clipSpans->y) {
+        if (spans->y != (clipSpans->y + clip_offset_y)) {
             ++clipSpans;
             continue;
         }
         // assert(spans->y == (clipSpans->y + clip_offset_y));
         sx1 = spans->x;
         sx2 = sx1 + spans->len;
-        cx1 = clipSpans->x;
+        cx1 = (clipSpans->x + clip_offset_x);
         cx2 = cx1 + clipSpans->len;
 
         if (cx1 < sx1 && cx2 < sx1) {
@@ -382,13 +435,16 @@ static size_t _opIntersect(rle_view &obj, rle_view &clip, Result &result)
         }
     }
 
-    // update the obj view yet to be processed
-    obj = {spans, size_t(end - spans)};
+    // update the span list that yet to be processed
+    tmp_obj->spans = spans;
+    tmp_obj->size = end - spans;
 
-    // update the clip view yet to be processed
-    clip = {clipSpans, size_t(clipEnd - clipSpans)};
+    // update the clip list that yet to be processed
+    tmp_clip->spans = clipSpans;
+    tmp_clip->size = clipEnd - clipSpans;
 
-    return result.max_size() - available;
+    // update the result
+    result->size = result->alloc - available;
 }
 
 /*
@@ -400,56 +456,63 @@ static size_t _opIntersect(rle_view &obj, rle_view &clip, Result &result)
  *       it will stop and update the tmp_obj with the span list
  *       that are yet to be processed
  */
-static size_t _opIntersect(const VRect &clip, rle_view &obj, Result &result)
+static void rleIntersectWithRect(const VRect &clip, VRleHelper *tmp_obj,
+                                 VRleHelper *result)
 {
-    auto out = result.data();
-    auto available = result.max_size();
-    auto ptr = obj.data();
-    auto end = obj.data() + obj.size();
+    VRle::Span *out = result->spans;
+    size_t      available = result->alloc;
+    VRle::Span *spans = tmp_obj->spans;
+    VRle::Span *end = tmp_obj->spans + tmp_obj->size;
+    short       minx, miny, maxx, maxy;
 
-    const auto minx = clip.left();
-    const auto miny = clip.top();
-    const auto maxx = clip.right() - 1;
-    const auto maxy = clip.bottom() - 1;
+    minx = clip.left();
+    miny = clip.top();
+    maxx = clip.right() - 1;
+    maxy = clip.bottom() - 1;
 
-    while (available && ptr < end) {
-        const auto &span = *ptr;
-        if (span.y > maxy) {
-            ptr = end;  // update spans so that we can breakout
+    while (available && spans < end) {
+        if (spans->y > maxy) {
+            spans = end;  // update spans so that we can breakout
             break;
         }
-        if (span.y < miny || span.x > maxx || span.x + span.len <= minx) {
-            ++ptr;
+        if (spans->y < miny || spans->x > maxx ||
+            spans->x + spans->len <= minx) {
+            ++spans;
             continue;
         }
-        if (span.x < minx) {
-            out->len = std::min(span.len - (minx - span.x), maxx - minx + 1);
+        if (spans->x < minx) {
+            out->len = VMIN(spans->len - (minx - spans->x), maxx - minx + 1);
             out->x = minx;
         } else {
-            out->x = span.x;
-            out->len = std::min(span.len, uint16_t(maxx - span.x + 1));
+            out->x = spans->x;
+            out->len = VMIN(spans->len, (maxx - spans->x + 1));
         }
         if (out->len != 0) {
-            out->y = span.y;
-            out->coverage = span.coverage;
+            out->y = spans->y;
+            out->coverage = spans->coverage;
             ++out;
             --available;
         }
-        ++ptr;
+        ++spans;
     }
 
     // update the span list that yet to be processed
-    obj = {ptr, size_t(end - ptr)};
+    tmp_obj->spans = spans;
+    tmp_obj->size = end - spans;
 
-    return result.max_size() - available;
+    // update the result
+    result->size = result->alloc - available;
 }
 
-static void blitXor(VRle::Span *spans, int count, uint8_t *buffer, int offsetX)
+void blitXor(VRle::Span *spans, int count, uchar *buffer, int bufferLen, int offsetX)
 {
     while (count--) {
         int    x = spans->x + offsetX;
         int    l = spans->len;
-        uint8_t *ptr = buffer + x;
+        if (x > bufferLen || l > bufferLen || x + l > bufferLen) {
+            return;
+        }
+        uchar *ptr = buffer + x;
         while (l--) {
             int da = *ptr;
             *ptr = divBy255((255 - spans->coverage) * (da) +
@@ -460,13 +523,16 @@ static void blitXor(VRle::Span *spans, int count, uint8_t *buffer, int offsetX)
     }
 }
 
-static void blitDestinationOut(VRle::Span *spans, int count, uint8_t *buffer,
-                               int offsetX)
+void blitDestinationOut(VRle::Span *spans, int count, uchar *buffer, int bufferLen,
+                        int offsetX)
 {
     while (count--) {
         int    x = spans->x + offsetX;
         int    l = spans->len;
-        uint8_t *ptr = buffer + x;
+		if (x > bufferLen || l > bufferLen || x + l > bufferLen) {
+			return;
+		}
+        uchar *ptr = buffer + x;
         while (l--) {
             *ptr = divBy255((255 - spans->coverage) * (*ptr));
             ptr++;
@@ -475,13 +541,15 @@ static void blitDestinationOut(VRle::Span *spans, int count, uint8_t *buffer,
     }
 }
 
-static void blitSrcOver(VRle::Span *spans, int count, uint8_t *buffer,
-                        int offsetX)
+void blitSrcOver(VRle::Span *spans, int count, uchar *buffer, int bufferLen, int offsetX)
 {
     while (count--) {
         int    x = spans->x + offsetX;
         int    l = spans->len;
-        uint8_t *ptr = buffer + x;
+		if (x > bufferLen || l > bufferLen || x + l > bufferLen) {
+			return;
+		}
+        uchar *ptr = buffer + x;
         while (l--) {
             *ptr = spans->coverage + divBy255((255 - spans->coverage) * (*ptr));
             ptr++;
@@ -490,12 +558,15 @@ static void blitSrcOver(VRle::Span *spans, int count, uint8_t *buffer,
     }
 }
 
-void blitSrc(VRle::Span *spans, int count, uint8_t *buffer, int offsetX)
+void blit(VRle::Span *spans, int count, uchar *buffer, int bufferLen, int offsetX)
 {
     while (count--) {
         int    x = spans->x + offsetX;
         int    l = spans->len;
-        uint8_t *ptr = buffer + x;
+		if (x > bufferLen || l > bufferLen || x + l > bufferLen || x + l < 0) {
+			return;
+		}
+        uchar *ptr = buffer + x;
         while (l--) {
             *ptr = std::max(spans->coverage, *ptr);
             ptr++;
@@ -504,19 +575,20 @@ void blitSrc(VRle::Span *spans, int count, uint8_t *buffer, int offsetX)
     }
 }
 
-size_t bufferToRle(uint8_t *buffer, int size, int offsetX, int y,
-                   VRle::Span *out, size_t capacity)
+size_t bufferToRle(uchar *buffer, int bufferLen, int size, int offsetX, int y, VRle::Span *out)
 {
     size_t count = 0;
-    uint8_t value = buffer[0];
+    uchar  value = buffer[0];
     int    curIndex = 0;
 
-    // size = offsetX < 0 ? size + offsetX : size;
+    size = offsetX < 0 ? size + offsetX : size;
+    if (size > bufferLen) {
+        return count;
+    }
     for (int i = 0; i < size; i++) {
-        uint8_t curValue = buffer[0];
+        uchar curValue = buffer[0];
         if (value != curValue) {
             if (value) {
-                if (count == capacity) return 0;
                 out->y = y;
                 out->x = offsetX + curIndex;
                 out->len = i - curIndex;
@@ -530,7 +602,6 @@ size_t bufferToRle(uint8_t *buffer, int size, int offsetX, int y,
         buffer++;
     }
     if (value) {
-        if (count == capacity) return 0;
         out->y = y;
         out->x = offsetX + curIndex;
         out->len = size - curIndex;
@@ -540,214 +611,139 @@ size_t bufferToRle(uint8_t *buffer, int size, int offsetX, int y,
     return count;
 }
 
-struct SpanMerger {
-    explicit SpanMerger(VRle::Data::Op op)
-    {
-        switch (op) {
-        case VRle::Data::Op::Add:
-            _blitter = &blitSrcOver;
-            break;
-        case VRle::Data::Op::Xor:
-            _blitter = &blitXor;
-            break;
-        case VRle::Data::Op::Substract:
-            _blitter = &blitDestinationOut;
-            break;
-        }
-    }
-    using blitter = void (*)(VRle::Span *, int, uint8_t *, int);
-    blitter                               _blitter;
-    std::array<VRle::Span, SpanBatchSize> _result;
-    std::array<uint8_t, 1024>             _buffer;
-    VRle::Span *                          _aStart{nullptr};
-    VRle::Span *                          _bStart{nullptr};
-
-    void revert(VRle::Span *&aPtr, VRle::Span *&bPtr)
-    {
-        aPtr = _aStart;
-        bPtr = _bStart;
-    }
-    VRle::Span *data() { return _result.data(); }
-    size_t merge(VRle::Span *&aPtr, const VRle::Span *aEnd, VRle::Span *&bPtr,
-                 const VRle::Span *bEnd);
-};
-
-size_t SpanMerger::merge(VRle::Span *&aPtr, const VRle::Span *aEnd,
-                         VRle::Span *&bPtr, const VRle::Span *bEnd)
+static void rleOpGeneric(VRleHelper *a, VRleHelper *b, VRleHelper *result,
+                         Operation op)
 {
-    assert(aPtr->y == bPtr->y);
-
-    _aStart = aPtr;
-    _bStart = bPtr;
-    int lb = std::min(aPtr->x, bPtr->x);
-    int y = aPtr->y;
-
-    while (aPtr < aEnd && aPtr->y == y) aPtr++;
-    while (bPtr < bEnd && bPtr->y == y) bPtr++;
-
-    int ub = std::max((aPtr - 1)->x + (aPtr - 1)->len,
-                      (bPtr - 1)->x + (bPtr - 1)->len);
-    int length = ub - lb;
-
-    if (length <= 0 || size_t(length) >= _buffer.max_size()) {
-        // can't handle merge . skip
-        return 0;
-    }
-
-    // clear buffer
-    memset(_buffer.data(), 0, length);
-
-    // blit a to buffer
-    blitSrc(_aStart, aPtr - _aStart, _buffer.data(), -lb);
-
-    // blit b to buffer
-    _blitter(_bStart, bPtr - _bStart, _buffer.data(), -lb);
-
-    // convert buffer to span
-    return bufferToRle(_buffer.data(), length, lb, y, _result.data(), _result.size());
-}
-
-static size_t _opGeneric(rle_view &a, rle_view &b, Result &result,
-                         VRle::Data::Op op)
-{
-    SpanMerger merger{op};
-
-    auto   out = result.data();
-    size_t available = result.max_size();
-    auto   aPtr = a.data();
-    auto   aEnd = a.data() + a.size();
-    auto   bPtr = b.data();
-    auto   bEnd = b.data() + b.size();
-
-    // only logic change for substract operation.
-    const bool keep = op != (VRle::Data::Op::Substract);
+    std::array<VRle::Span, 256> temp;
+    VRle::Span *                out = result->spans;
+    size_t                      available = result->alloc;
+    VRle::Span *                aPtr = a->spans;
+    VRle::Span *                aEnd = a->spans + a->size;
+    VRle::Span *                bPtr = b->spans;
+    VRle::Span *                bEnd = b->spans + b->size;
 
     while (available && aPtr < aEnd && bPtr < bEnd) {
         if (aPtr->y < bPtr->y) {
             *out++ = *aPtr++;
             available--;
         } else if (bPtr->y < aPtr->y) {
-            if (keep) {
-                *out++ = *bPtr;
-                available--;
-            }
-            bPtr++;
+            *out++ = *bPtr++;
+            available--;
         } else {  // same y
-            auto count = merger.merge(aPtr, aEnd, bPtr, bEnd);
-            if (available >= count) {
-                if (count) {
-                    memcpy(out, merger.data(), count * sizeof(VRle::Span));
-                    out += count;
-                    available -= count;
+            VRle::Span *aStart = aPtr;
+            VRle::Span *bStart = bPtr;
+
+            int y = aPtr->y;
+
+            while (aPtr < aEnd && aPtr->y == y) aPtr++;
+            while (bPtr < bEnd && bPtr->y == y) bPtr++;
+
+            int aLength = (aPtr - 1)->x + (aPtr - 1)->len;
+            int bLength = (bPtr - 1)->x + (bPtr - 1)->len;
+            int offset = std::min(aStart->x, bStart->x);
+
+            constexpr auto kBufferSize = 1024;
+            std::array<uchar, kBufferSize> array = {{0}};
+            blit(aStart, (aPtr - aStart), array.data(), kBufferSize, -offset);
+            if (op == Operation::Add)
+                blitSrcOver(bStart, (bPtr - bStart), array.data(), kBufferSize, -offset);
+            else if (op == Operation::Xor)
+                blitXor(bStart, (bPtr - bStart), array.data(), kBufferSize, -offset);
+            VRle::Span *tResult = temp.data();
+            size_t size = bufferToRle(array.data(), kBufferSize, std::max(aLength, bLength),
+                                      offset, y, tResult);
+            if (available >= size) {
+                while (size--) {
+                    *out++ = *tResult++;
+                    available--;
                 }
             } else {
-                // not enough space try next time.
-                merger.revert(aPtr, bPtr);
+                aPtr = aStart;
+                bPtr = bStart;
                 break;
             }
         }
     }
     // update the span list that yet to be processed
-    a = {aPtr, size_t(aEnd - aPtr)};
-    b = {bPtr, size_t(bEnd - bPtr)};
+    a->spans = aPtr;
+    a->size = aEnd - aPtr;
 
-    return result.max_size() - available;
+    // update the clip list that yet to be processed
+    b->spans = bPtr;
+    b->size = bEnd - bPtr;
+
+    // update the result
+    result->size = result->alloc - available;
 }
 
-/*
- * this api makes use of thread_local temporary
- * buffer to avoid creating intermediate temporary rle buffer
- * the scratch buffer object will grow its size on demand
- * so that future call won't need any more memory allocation.
- * this function is thread safe as it uses thread_local variable
- * which is unique per thread.
- */
-static vthread_local VRle::Data Scratch_Object;
-
-VRle VRle::opGeneric(const VRle &o, Data::Op op) const
+static void rleSubstractWithRle(VRleHelper *a, VRleHelper *b,
+                                VRleHelper *result)
 {
-    if (empty()) return o;
-    if (o.empty()) return *this;
+    std::array<VRle::Span, 256> temp;
+    VRle::Span *                out = result->spans;
+    size_t                      available = result->alloc;
+    VRle::Span *                aPtr = a->spans;
+    VRle::Span *                aEnd = a->spans + a->size;
+    VRle::Span *                bPtr = b->spans;
+    VRle::Span *                bEnd = b->spans + b->size;
 
-    Scratch_Object.reset();
-    Scratch_Object.opGeneric(d.read(), o.d.read(), op);
+    while (available && aPtr < aEnd && bPtr < bEnd) {
+        if (aPtr->y < bPtr->y) {
+            *out++ = *aPtr++;
+            available--;
+        } else if (bPtr->y < aPtr->y) {
+            bPtr++;
+        } else {  // same y
+            VRle::Span *aStart = aPtr;
+            VRle::Span *bStart = bPtr;
 
-    VRle result;
-    result.d.write() = Scratch_Object;
+            int y = aPtr->y;
 
-    return result;
-}
+            while (aPtr < aEnd && aPtr->y == y) aPtr++;
+            while (bPtr < bEnd && bPtr->y == y) bPtr++;
 
-VRle VRle::operator-(const VRle &o) const
-{
-    if (empty()) return {};
-    if (o.empty()) return *this;
+            int aLength = (aPtr - 1)->x + (aPtr - 1)->len;
+            int bLength = (bPtr - 1)->x + (bPtr - 1)->len;
+            int offset = std::min(aStart->x, bStart->x);
 
-    Scratch_Object.reset();
-    Scratch_Object.opSubstract(d.read(), o.d.read());
-
-    VRle result;
-    result.d.write() = Scratch_Object;
-
-    return result;
-}
-
-VRle VRle::operator&(const VRle &o) const
-{
-    if (empty() || o.empty()) return {};
-
-    Scratch_Object.reset();
-    Scratch_Object.opIntersect(d.read().view(), o.d.read().view());
-
-    VRle result;
-    result.d.write() = Scratch_Object;
-
-    return result;
-}
-
-void VRle::operator&=(const VRle &o)
-{
-    if (empty()) return;
-    if (o.empty()) {
-        reset();
-        return;
+            constexpr auto kBufferSize = 1024;
+            std::array<uchar, kBufferSize> array = {{0}};
+            blit(aStart, (aPtr - aStart), array.data(), kBufferSize, -offset);
+            blitDestinationOut(bStart, (bPtr - bStart), array.data(), kBufferSize, -offset);
+            VRle::Span *tResult = temp.data();
+            size_t size = bufferToRle(array.data(), kBufferSize, std::max(aLength, bLength),
+                                      offset, y, tResult);
+            if (available >= size) {
+                while (size--) {
+                    *out++ = *tResult++;
+                    available--;
+                }
+            } else {
+                aPtr = aStart;
+                bPtr = bStart;
+                break;
+            }
+        }
     }
-    Scratch_Object.reset();
-    Scratch_Object.opIntersect(d.read().view(), o.d.read().view());
-    d.write() = Scratch_Object;
+    // update the span list that yet to be processed
+    a->spans = aPtr;
+    a->size = size_t(aEnd - aPtr);
+
+    // update the clip list that yet to be processed
+    b->spans = bPtr;
+    b->size = size_t(bEnd - bPtr);
+
+    // update the result
+    result->size = result->alloc - available;
 }
 
-VRle operator-(const VRect &rect, const VRle &o)
+VRle VRle::toRle(const VRect &rect)
 {
-    if (rect.empty()) return {};
-
-    Scratch_Object.reset();
-    Scratch_Object.addRect(rect);
+    if (rect.empty()) return VRle();
 
     VRle result;
-    result.d.write().opSubstract(Scratch_Object, o.d.read());
-
+    result.d.write().addRect(rect);
     return result;
-}
-
-VRle operator&(const VRect &rect, const VRle &o)
-{
-    if (rect.empty() || o.empty()) return {};
-
-    Scratch_Object.reset();
-    Scratch_Object.addRect(rect);
-
-    VRle result;
-    result.d.write().opIntersect(Scratch_Object.view(), o.d.read().view());
-
-    return result;
-}
-
-void VRle::intersect(const VRle &clip, VRleSpanCb cb, void *userData) const
-{
-    if (empty() || clip.empty()) return;
-
-    _opIntersect(d.read().view(), clip.d.read().view(), cb, userData);
 }
 
 V_END_NAMESPACE

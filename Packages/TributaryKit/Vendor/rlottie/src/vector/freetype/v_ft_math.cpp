@@ -206,16 +206,14 @@ static void ft_trig_pseudo_rotate(SW_FT_Vector* vec, SW_FT_Angle theta)
 
     /* Pseudorotations, with right shifts */
     for (i = 1, b = 1; i < SW_FT_TRIG_MAX_ITERS; b <<= 1, i++) {
-        SW_FT_Fixed v1 = ((y + b) >> i);
-        SW_FT_Fixed v2 = ((x + b) >> i);
         if (theta < 0) {
-            xtemp = x + v1;
-            y = y - v2;
+            xtemp = x + ((y + b) >> i);
+            y = y - ((x + b) >> i);
             x = xtemp;
             theta += *arctanptr++;
         } else {
-            xtemp = x - v1;
-            y = y + v2;
+            xtemp = x - ((y + b) >> i);
+            y = y + ((x + b) >> i);
             x = xtemp;
             theta -= *arctanptr++;
         }
@@ -262,16 +260,14 @@ static void ft_trig_pseudo_polarize(SW_FT_Vector* vec)
 
     /* Pseudorotations, with right shifts */
     for (i = 1, b = 1; i < SW_FT_TRIG_MAX_ITERS; b <<= 1, i++) {
-        SW_FT_Fixed v1 = ((y + b) >> i);
-        SW_FT_Fixed v2 = ((x + b) >> i);
         if (y > 0) {
-            xtemp = x + v1;
-            y = y - v2;
+            xtemp = x + ((y + b) >> i);
+            y = y - ((x + b) >> i);
             x = xtemp;
             theta += *arctanptr++;
         } else {
-            xtemp = x - v1;
-            y = y + v2;
+            xtemp = x - ((y + b) >> i);
+            y = y + ((x + b) >> i);
             x = xtemp;
             theta -= *arctanptr++;
         }

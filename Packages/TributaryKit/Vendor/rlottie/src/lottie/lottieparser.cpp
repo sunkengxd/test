@@ -1,24 +1,22 @@
 /*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
+
+#include "lottieparser.h"
 
 //#define DEBUG_PARSER
 
@@ -54,31 +52,16 @@
 // the parse.
 
 #include <array>
-#include <queue>
-#include <unordered_set>
 
 #include "lottiemodel.h"
 #include "rapidjson/document.h"
-#include "zip/zip.h"
 
 RAPIDJSON_DIAG_PUSH
 #ifdef __GNUC__
 RAPIDJSON_DIAG_OFF(effc++)
 #endif
 
-#ifdef _WIN32
-#include <windows.h>
-#include <shlwapi.h>
-
-#endif
-
-#ifndef PATH_MAX
-#define PATH_MAX MAX_PATH
-#endif
-
 using namespace rapidjson;
-
-using namespace rlottie::internal;
 
 class LookaheadParserHandler {
 public:
@@ -158,10 +141,6 @@ public:
         return true;
     }
 
-    void Error()
-    {
-        st_ = kError;
-    }
 protected:
     explicit LookaheadParserHandler(char *str);
 
@@ -190,200 +169,121 @@ protected:
 
 class LottieParserImpl : public LookaheadParserHandler {
 public:
-    LottieParserImpl(char *str, std::string dir_path, model::ColorFilter filter)
+    LottieParserImpl(char *str, const char *dir_path,
+                     const std::vector<std::pair<std::uint32_t, std::uint32_t>>
+                         &colorReplacements, rlottie::FitzModifier fitzModifier)
         : LookaheadParserHandler(str),
-          mColorFilter(std::move(filter)),
-          mDirPath(std::move(dir_path))
+          mColorReplacements(colorReplacements),
+          mFitzModifier(fitzModifier),
+          mDirPath(dir_path)
     {
     }
     bool VerifyType();
     bool ParseNext();
-
 public:
-    VArenaAlloc &allocator() { return compRef->mArenaAlloc; }
-    bool         EnterObject();
-    bool         EnterArray();
-    const char * NextObjectKey();
-    bool         NextArrayValue();
-    int          GetInt();
-    double       GetDouble();
-    const char * GetString();
-    std::string  GetStringObject();
-    bool         GetBool();
-    void         GetNull();
+    bool        EnterObject();
+    bool        EnterArray();
+    const char *NextObjectKey();
+    bool        NextArrayValue();
+    int         GetInt();
+    double      GetDouble();
+    const char *GetString();
+    bool        GetBool();
+    void        GetNull();
 
     void   SkipObject();
     void   SkipArray();
     void   SkipValue();
     Value *PeekValue();
-    int    PeekType() const;
-    bool   IsValid() { return st_ != kError; }
+    int PeekType() const;
+    bool IsValid() { return st_ != kError; }
 
     void                  Skip(const char *key);
-    model::BlendMode      getBlendMode();
+    LottieBlendMode       getBlendMode();
     CapStyle              getLineCap();
     JoinStyle             getLineJoin();
     FillRule              getFillRule();
-    model::Trim::TrimType getTrimType();
-    model::MatteType      getMatteType();
-    model::Layer::Type    getLayerType();
+    LOTTrimData::TrimType getTrimType();
+    MatteType             getMatteType();
+    LayerType             getLayerType();
 
-    std::shared_ptr<model::Composition> composition() const
+    std::shared_ptr<LOTCompositionData> composition() const
     {
         return mComposition;
     }
-    void             parseComposition();
-    void             parseMarkers();
-    void             parseMarker();
-    void             parseAssets(model::Composition *comp);
-    model::Asset *   parseAsset();
-    void             parseLayers(model::Composition *comp);
-    model::Layer *   parseLayer();
-    void             parseMaskProperty(model::Layer *layer);
-    void             parseShapesAttr(model::Layer *layer);
-    void             parseObject(model::Group *parent);
-    model::Mask *    parseMaskObject();
-    model::Object *  parseObjectTypeAttr();
-    model::Object *  parseGroupObject();
-    model::Rect *    parseRectObject();
-    model::RoundedCorner *    parseRoundedCorner();
-    void updateRoundedCorner(model::Group *parent, model::RoundedCorner *rc);
+    void                         parseComposition();
+    void                         parseAssets(LOTCompositionData *comp);
+    std::shared_ptr<LOTAsset>    parseAsset();
+    void                         parseLayers(LOTCompositionData *comp);
+    std::shared_ptr<LOTData>     parseLayer(bool record = false);
+    void                         parseMaskProperty(LOTLayerData *layer);
+    void                         parseShapesAttr(LOTLayerData *layer);
+    void                         parseObject(LOTGroupData *parent);
+    std::shared_ptr<LOTMaskData> parseMaskObject();
+    std::shared_ptr<LOTData>     parseObjectTypeAttr();
+    std::shared_ptr<LOTData>     parseGroupObject();
+    std::shared_ptr<LOTData>     parseRectObject();
+    std::shared_ptr<LOTData>     parseEllipseObject();
+    std::shared_ptr<LOTData>     parseShapeObject();
+    std::shared_ptr<LOTData>     parsePolystarObject();
 
-    model::Ellipse * parseEllipseObject();
-    model::Path *    parseShapeObject();
-    model::Polystar *parsePolystarObject();
+    std::shared_ptr<LOTTransformData> parseTransformObject(bool ddd = false);
+    std::shared_ptr<LOTData>          parseFillObject();
+    std::shared_ptr<LOTData>          parseGFillObject();
+    std::shared_ptr<LOTData>          parseStrokeObject();
+    std::shared_ptr<LOTData>          parseGStrokeObject();
+    std::shared_ptr<LOTData>          parseTrimObject();
+    std::shared_ptr<LOTData>          parseReapeaterObject();
 
-    model::Transform *     parseTransformObject(bool ddd = false);
-    model::Fill *          parseFillObject();
-    model::GradientFill *  parseGFillObject();
-    model::Stroke *        parseStrokeObject();
-    model::GradientStroke *parseGStrokeObject();
-    model::Trim *          parseTrimObject();
-    model::Repeater *      parseReapeaterObject();
-
-    void parseGradientProperty(model::Gradient *gradient, const char *key);
+    void parseGradientProperty(LOTGradient *gradient, const char *key);
 
     VPointF parseInperpolatorPoint();
 
     void getValue(VPointF &pt);
     void getValue(float &fval);
-    void getValue(model::Color &color);
+    void getValue(LottieColor &color);
     void getValue(int &ival);
-    void getValue(model::PathData &shape);
-    void getValue(model::Gradient::Data &gradient);
+    void getValue(LottieShapeData &shape);
+    void getValue(LottieGradient &gradient);
     void getValue(std::vector<VPointF> &v);
-    void getValue(model::Repeater::Transform &);
-
-    template <typename T, typename Tag>
-    bool parseKeyFrameValue(const char *, model::Value<T, Tag> &)
-    {
-        return false;
-    }
+    void getValue(LOTRepeaterTransform &);
 
     template <typename T>
-    bool parseKeyFrameValue(const char *                      key,
-                            model::Value<T, model::Position> &value);
-    template <typename T, typename Tag>
-    void parseKeyFrame(model::KeyFrames<T, Tag> &obj);
+    bool parseKeyFrameValue(const char *key, LOTKeyFrameValue<T> &value);
     template <typename T>
-    void parseProperty(model::Property<T> &obj);
-    template <typename T, typename Tag>
-    void parsePropertyHelper(model::Property<T, Tag> &obj);
+    void parseKeyFrame(LOTAnimInfo<T> &obj);
+    template <typename T>
+    void parseProperty(LOTAnimatable<T> &obj);
+    template <typename T>
+    void parsePropertyHelper(LOTAnimatable<T> &obj);
 
-    void parseShapeProperty(model::Property<model::PathData> &obj);
-    void parseDashProperty(model::Dash &dash);
+    void parseShapeKeyFrame(LOTAnimInfo<LottieShapeData> &obj);
+    void parseShapeProperty(LOTAnimatable<LottieShapeData> &obj);
+    void parseDashProperty(LOTDashProperty &dash);
+    
+    void parseFitzColorReplacements();
+    void parseFitzColorReplacement();
+    
+    std::shared_ptr<VInterpolator> interpolator(VPointF, VPointF, std::string);
 
-    VInterpolator *interpolator(VPointF, VPointF, std::string);
-
-    model::Color toColor(const char *str);
+    LottieColor toColor(const char *str);
+    LottieColor applyReplacements(const LottieColor &color);
 
     void resolveLayerRefs();
-    void parsePathInfo();
-
-private:
-    model::ColorFilter mColorFilter;
-    struct {
-        std::vector<VPointF> mInPoint;  /* "i" */
-        std::vector<VPointF> mOutPoint; /* "o" */
-        std::vector<VPointF> mVertices; /* "v" */
-        std::vector<VPointF> mResult;
-        bool                 mClosed{false};
-
-        void convert()
-        {
-            // shape data could be empty.
-            if (mInPoint.empty() || mOutPoint.empty() || mVertices.empty()) {
-                mResult.clear();
-                return;
-            }
-
-            /*
-             * Convert the AE shape format to
-             * list of bazier curves
-             * The final structure will be Move +size*Cubic + Cubic (if the path
-             * is closed one)
-             */
-            if (mInPoint.size() != mOutPoint.size() ||
-                mInPoint.size() != mVertices.size()) {
-                mResult.clear();
-            } else {
-                auto size = mVertices.size();
-                mResult.push_back(mVertices[0]);
-                for (size_t i = 1; i < size; i++) {
-                    mResult.push_back(
-                        mVertices[i - 1] +
-                        mOutPoint[i - 1]);  // CP1 = start + outTangent
-                    mResult.push_back(mVertices[i] +
-                                      mInPoint[i]);   // CP2 = end + inTangent
-                    mResult.push_back(mVertices[i]);  // end point
-                }
-
-                if (mClosed) {
-                    mResult.push_back(
-                        mVertices[size - 1] +
-                        mOutPoint[size - 1]);  // CP1 = start + outTangent
-                    mResult.push_back(mVertices[0] +
-                                      mInPoint[0]);   // CP2 = end + inTangent
-                    mResult.push_back(mVertices[0]);  // end point
-                }
-            }
-        }
-        void reset()
-        {
-            mInPoint.clear();
-            mOutPoint.clear();
-            mVertices.clear();
-            mResult.clear();
-            mClosed = false;
-        }
-        void updatePath(VPath &out)
-        {
-            if (mResult.empty()) return;
-
-            auto size = mResult.size();
-            auto points = mResult.data();
-            /* reserve exact memory requirement at once
-             * ptSize = size + 1(size + close)
-             * elmSize = size/3 cubic + 1 move + 1 close
-             */
-            out.reserve(size + 1, size / 3 + 2);
-            out.moveTo(points[0]);
-            for (size_t i = 1; i < size; i += 3) {
-                out.cubicTo(points[i], points[i + 1], points[i + 2]);
-            }
-            if (mClosed) out.close();
-        }
-    } mPathInfo;
 
 protected:
-    std::unordered_map<std::string, VInterpolator *> mInterpolatorCache;
-    std::shared_ptr<model::Composition>              mComposition;
-    model::Composition *                             compRef{nullptr};
-    model::Layer *                                   curLayerRef{nullptr};
-    std::vector<model::Layer *>                      mLayersToUpdate;
-    std::string                                      mDirPath;
-    int                                              mGroupDepth{0};
-    void                                             SkipOut(int depth);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>>
+        mColorReplacements;
+    const rlottie::FitzModifier                         mFitzModifier;
+    std::unordered_map<std::string, std::shared_ptr<VInterpolator>>
+                                               mInterpolatorCache;
+    std::shared_ptr<LOTCompositionData>        mComposition;
+    LOTCompositionData *                       compRef{nullptr};
+    LOTLayerData *                             curLayerRef{nullptr};
+    std::vector<std::shared_ptr<LOTLayerData>> mLayersToUpdate;
+    std::string                                mDirPath;
+    std::vector<LayerInfo>                     mLayerInfoList;
+    void                                       SkipOut(int depth);
 };
 
 LookaheadParserHandler::LookaheadParserHandler(char *str)
@@ -418,6 +318,7 @@ bool LottieParserImpl::EnterObject()
 {
     if (st_ != kEnteringObject) {
         st_ = kError;
+        //RAPIDJSON_ASSERT(false);
         return false;
     }
 
@@ -429,6 +330,7 @@ bool LottieParserImpl::EnterArray()
 {
     if (st_ != kEnteringArray) {
         st_ = kError;
+        //RAPIDJSON_ASSERT(false);
         return false;
     }
 
@@ -458,6 +360,7 @@ const char *LottieParserImpl::NextObjectKey()
     }
 
     if (st_ != kExitingObject) {
+        //RAPIDJSON_ASSERT(false);
         st_ = kError;
         return nullptr;
     }
@@ -481,6 +384,7 @@ bool LottieParserImpl::NextArrayValue()
     }
 
     if (st_ == kError || st_ == kHasKey) {
+        //RAPIDJSON_ASSERT(false);
         st_ = kError;
         return false;
     }
@@ -492,6 +396,7 @@ int LottieParserImpl::GetInt()
 {
     if (st_ != kHasNumber || !v_.IsInt()) {
         st_ = kError;
+        //RAPIDJSON_ASSERT(false);
         return 0;
     }
 
@@ -504,6 +409,7 @@ double LottieParserImpl::GetDouble()
 {
     if (st_ != kHasNumber) {
         st_ = kError;
+        //RAPIDJSON_ASSERT(false);
         return 0.;
     }
 
@@ -516,6 +422,7 @@ bool LottieParserImpl::GetBool()
 {
     if (st_ != kHasBool) {
         st_ = kError;
+        //RAPIDJSON_ASSERT(false);
         return false;
     }
 
@@ -538,23 +445,13 @@ const char *LottieParserImpl::GetString()
 {
     if (st_ != kHasString) {
         st_ = kError;
+        //RAPIDJSON_ASSERT(false);
         return nullptr;
     }
 
     const char *result = v_.GetString();
     ParseNext();
     return result;
-}
-
-std::string LottieParserImpl::GetStringObject()
-{
-    auto str = GetString();
-
-    if (str) {
-        return std::string(str);
-    }
-
-    return {};
 }
 
 void LottieParserImpl::SkipOut(int depth)
@@ -565,6 +462,7 @@ void LottieParserImpl::SkipOut(int depth)
         } else if (st_ == kExitingArray || st_ == kExitingObject) {
             --depth;
         } else if (st_ == kError) {
+            //RAPIDJSON_ASSERT(false);
             return;
         }
 
@@ -628,19 +526,20 @@ void LottieParserImpl::Skip(const char * /*key*/)
     }
 }
 
-model::BlendMode LottieParserImpl::getBlendMode()
+LottieBlendMode LottieParserImpl::getBlendMode()
 {
-    auto mode = model::BlendMode::Normal;
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
+    LottieBlendMode mode = LottieBlendMode::Normal;
 
     switch (GetInt()) {
     case 1:
-        mode = model::BlendMode::Multiply;
+        mode = LottieBlendMode::Multiply;
         break;
     case 2:
-        mode = model::BlendMode::Screen;
+        mode = LottieBlendMode::Screen;
         break;
     case 3:
-        mode = model::BlendMode::OverLay;
+        mode = LottieBlendMode::OverLay;
         break;
     default:
         break;
@@ -650,48 +549,13 @@ model::BlendMode LottieParserImpl::getBlendMode()
 
 void LottieParserImpl::resolveLayerRefs()
 {
-    // Build directed graph: assetId → direct precomp refIds.
-    // Then BFS from each asset to detect if it can reach itself (cycle).
-    std::unordered_set<std::string> cyclicAssets;
-    {
-        std::unordered_map<std::string, std::vector<std::string>> deps;
-        for (const auto &kv : compRef->mAssets) {
-            for (const auto &obj : kv.second->mLayers) {
-                if (obj->type() != model::Object::Type::Layer) continue;
-                auto layer = static_cast<model::Layer *>(obj);
-                if (layer->mLayerType == model::Layer::Type::Precomp &&
-                    layer->mExtra && !layer->mExtra->mPreCompRefId.empty()) {
-                    deps[kv.first].push_back(layer->mExtra->mPreCompRefId);
-                }
-            }
-        }
-        for (const auto &kv : deps) {
-            const std::string &           startId = kv.first;
-            std::unordered_set<std::string> visited;
-            std::queue<std::string>         q;
-            for (const auto &dep : kv.second) q.push(dep);
-            while (!q.empty()) {
-                std::string id = q.front(); q.pop();
-                if (id == startId) { cyclicAssets.insert(startId); break; }
-                if (!visited.insert(id).second) continue;
-                auto it = deps.find(id);
-                if (it != deps.end())
-                    for (const auto &dep : it->second) q.push(dep);
-            }
-        }
-    }
-
-    for (const auto &layer : mLayersToUpdate) {
-        auto search = compRef->mAssets.find(layer->extra()->mPreCompRefId);
+    for (const auto &i : mLayersToUpdate) {
+        LOTLayerData *layer = i.get();
+        auto          search = compRef->mAssets.find(layer->extra()->mPreCompRefId);
         if (search != compRef->mAssets.end()) {
-            if (layer->mLayerType == model::Layer::Type::Image) {
+            if (layer->mLayerType == LayerType::Image) {
                 layer->extra()->mAsset = search->second;
-            } else if (layer->mLayerType == model::Layer::Type::Precomp) {
-                if (cyclicAssets.count(search->first)) {
-                    vWarning << "Circular asset reference detected, ignoring: "
-                             << search->first;
-                    continue;
-                }
+            } else if (layer->mLayerType == LayerType::Precomp) {
                 layer->mChildren = search->second->mLayers;
                 layer->setStatic(layer->isStatic() &&
                                  search->second->isStatic());
@@ -702,30 +566,37 @@ void LottieParserImpl::resolveLayerRefs()
 
 void LottieParserImpl::parseComposition()
 {
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
     EnterObject();
-    std::shared_ptr<model::Composition> sharedComposition =
-        std::make_shared<model::Composition>();
-    model::Composition *comp = sharedComposition.get();
+    std::shared_ptr<LOTCompositionData> sharedComposition =
+        std::make_shared<LOTCompositionData>();
+    LOTCompositionData *comp = sharedComposition.get();
     compRef = comp;
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "v")) {
-            comp->mVersion = GetStringObject();
+            RAPIDJSON_ASSERT(PeekType() == kStringType);
+            comp->mVersion = std::string(GetString());
         } else if (0 == strcmp(key, "w")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             comp->mSize.setWidth(GetInt());
         } else if (0 == strcmp(key, "h")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             comp->mSize.setHeight(GetInt());
         } else if (0 == strcmp(key, "ip")) {
-            comp->mStartFrame = std::lround(GetDouble());
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            comp->mStartFrame = GetDouble();
         } else if (0 == strcmp(key, "op")) {
-            comp->mEndFrame = std::lround(GetDouble());
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            comp->mEndFrame = GetDouble();
         } else if (0 == strcmp(key, "fr")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             comp->mFrameRate = GetDouble();
         } else if (0 == strcmp(key, "assets")) {
             parseAssets(comp);
         } else if (0 == strcmp(key, "layers")) {
             parseLayers(comp);
-        } else if (0 == strcmp(key, "markers")) {
-            parseMarkers();
+        } else if (0 == strcmp(key, "fitz")) {
+            parseFitzColorReplacements();
         } else {
 #ifdef DEBUG_PARSER
             vWarning << "Composition Attribute Skipped : " << key;
@@ -738,64 +609,90 @@ void LottieParserImpl::parseComposition()
         // don't have a valid bodymovin header
         return;
     }
-    if (comp->mStartFrame > comp->mEndFrame) {
-        // reveresed animation? missing data?
-        return;
-    }
-    if (!IsValid()) {
-        return;
-    }
 
     resolveLayerRefs();
     comp->setStatic(comp->mRootLayer->isStatic());
     comp->mRootLayer->mInFrame = comp->mStartFrame;
     comp->mRootLayer->mOutFrame = comp->mEndFrame;
 
+    comp->mLayerInfoList = std::move(mLayerInfoList);
+
     mComposition = sharedComposition;
 }
 
-void LottieParserImpl::parseMarker()
+void LottieParserImpl::parseAssets(LOTCompositionData *composition)
 {
-    EnterObject();
-    std::string comment;
-    int         timeframe{0};
-    int         duration{0};
-    while (const char *key = NextObjectKey()) {
-        if (0 == strcmp(key, "cm")) {
-            comment = GetStringObject();
-        } else if (0 == strcmp(key, "tm")) {
-            timeframe = GetDouble();
-        } else if (0 == strcmp(key, "dr")) {
-            duration = GetDouble();
-
-        } else {
-#ifdef DEBUG_PARSER
-            vWarning << "Marker Attribute Skipped : " << key;
-#endif
-            Skip(key);
-        }
-    }
-    compRef->mMarkers.emplace_back(std::move(comment), timeframe,
-                                   timeframe + duration);
-}
-
-void LottieParserImpl::parseMarkers()
-{
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
     EnterArray();
     while (NextArrayValue()) {
-        parseMarker();
-    }
-    // update the precomp layers with the actual layer object
-}
-
-void LottieParserImpl::parseAssets(model::Composition *composition)
-{
-    EnterArray();
-    while (NextArrayValue()) {
-        auto asset = parseAsset();
+        std::shared_ptr<LOTAsset> asset = parseAsset();
         composition->mAssets[asset->mRefId] = asset;
     }
     // update the precomp layers with the actual layer object
+}
+
+void LottieParserImpl::parseFitzColorReplacements()
+{
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
+    EnterArray();
+    while (NextArrayValue()) {
+        parseFitzColorReplacement();
+    }
+}
+
+void LottieParserImpl::parseFitzColorReplacement()
+{
+    uint32_t original = 0;
+    uint32_t type12 = 0;
+    uint32_t type3 = 0;
+    uint32_t type4 = 0;
+    uint32_t type5 = 0;
+    uint32_t type6 = 0;
+    
+    EnterObject();
+    while (const char *key = NextObjectKey()) {
+        if (0 == strcmp(key, "o")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            original = GetInt();
+        } else if (0 == strcmp(key, "f12")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            type12 = GetInt();
+        } else if (0 == strcmp(key, "f3")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            type3 = GetInt();
+        } else if (0 == strcmp(key, "f4")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            type4 = GetInt();
+        } else if (0 == strcmp(key, "f5")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            type5 = GetInt();
+        } else if (0 == strcmp(key, "f6")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
+            type6 = GetInt();
+        } else {
+            Skip(key);
+        }
+    }
+    
+    switch (mFitzModifier) {
+        case rlottie::FitzModifier::None:
+            break;
+        case rlottie::FitzModifier::Type12:
+            mColorReplacements.push_back(std::pair<uint32_t, uint32_t>(original, type12));
+            break;
+        case rlottie::FitzModifier::Type3:
+            mColorReplacements.push_back(std::pair<uint32_t, uint32_t>(original, type3));
+            break;
+        case rlottie::FitzModifier::Type4:
+            mColorReplacements.push_back(std::pair<uint32_t, uint32_t>(original, type4));
+            break;
+        case rlottie::FitzModifier::Type5:
+            mColorReplacements.push_back(std::pair<uint32_t, uint32_t>(original, type5));
+            break;
+        case rlottie::FitzModifier::Type6:
+            mColorReplacements.push_back(std::pair<uint32_t, uint32_t>(original, type6));
+            break;
+    }
 }
 
 static constexpr const unsigned char B64index[256] = {
@@ -809,10 +706,10 @@ static constexpr const unsigned char B64index[256] = {
 
 std::string b64decode(const char *data, const size_t len)
 {
-    auto         p = reinterpret_cast<const unsigned char *>(data);
-    int          pad = len > 0 && (len % 4 || p[len - 1] == '=');
-    const size_t L = ((len + 3) / 4 - pad) * 4;
-    std::string  str(L / 4 * 3 + pad, '\0');
+    auto p = reinterpret_cast<const unsigned char *>(data);
+    int            pad = len > 0 && (len % 4 || p[len - 1] == '=');
+    const size_t   L = ((len + 3) / 4 - pad) * 4;
+    std::string    str(L / 4 * 3 + pad, '\0');
 
     for (size_t i = 0, j = 0; i < L; i += 4) {
         int n = B64index[p[i]] << 18 | B64index[p[i + 1]] << 12 |
@@ -846,117 +743,13 @@ static std::string convertFromBase64(const std::string &str)
     return b64decode(b64Data, length);
 }
 
-namespace
-{
-   #ifdef _WIN32
-   std::wstring ToStdWString( const std::string& str )
-   {
-      std::wstring wstr;
-      int          nchars = ::MultiByteToWideChar(CP_UTF8, 0, str.data(), (int)str.length(), 0, 0);
-      if ( nchars > 0 )
-      {
-        wstr.resize( nchars );
-        ::MultiByteToWideChar( CP_UTF8, 0, str.data(), (int)str.length(),
-                               const_cast<wchar_t *>( wstr.c_str() ),
-                                nchars );
-      }
-
-      return wstr;
-   }
-
-   std::string ToStdString( const std::wstring& wstr )
-   {
-       std::string str;
-       int         nchars = ::WideCharToMultiByte( CP_UTF8, 0, wstr.data(), (int)wstr.length(), NULL, NULL, NULL, NULL );
-       if ( nchars > 0 )
-       {
-           str.resize(nchars);
-           ::WideCharToMultiByte( CP_UTF8, 0, wstr.data(), (int)wstr.length(),
-                                  const_cast<char *>(str.c_str()), nchars, NULL, NULL );
-       }
-
-       return str;
-   }
-   #endif
-
-   bool Canonicalize(const char *path, char *resolved_path)
-   {
-#ifdef _WIN32
-       std::wstring wpath = ToStdWString(path);
-       std::replace(wpath.begin(), wpath.end(), L'/', L'\\');
-       if (wpath.empty() || wpath.size() >= MAX_PATH) return false;
-
-       wchar_t wresolved_path[MAX_PATH] = {};
-       if (!PathCanonicalizeW(wresolved_path, wpath.c_str())) return false;
-
-       std::string out = ToStdString(wresolved_path);
-       if (out.size() >= PATH_MAX) return false;
-       return strcpy_s(resolved_path, PATH_MAX, out.c_str()) == 0;
-#else
-       return realpath(path, resolved_path) != nullptr;
-#endif
-   }
-}
-
-static bool isResourcePathSafe(const std::string& baseDir, const std::string& userPath)
-{
-    char resolvedBase[PATH_MAX] = {};
-    char resolvedTarget[PATH_MAX] = {};
-
-    // Resolve base directory
-    if (!Canonicalize(baseDir.c_str(), resolvedBase))
-    {
-
-#ifdef DEBUG_PARSER
-        vWarning << "Error: Cannot resolve base path: " << baseDir.c_str();
-#endif
-        return false;
-    }
-
-    // Resolve target path
-    std::string fullPath = baseDir;
-    #ifdef _WIN32
-    if (!fullPath.empty() && fullPath.back() != '/' && fullPath.back() != '\\') fullPath += '\\';
-    #else
-    if (!fullPath.empty() && fullPath.back() != '/') fullPath += '/';
-    #endif
-    fullPath += userPath;
-
-    if (!Canonicalize(fullPath.c_str(), resolvedTarget)) {
-#ifdef DEBUG_PARSER
-        vWarning << "Error: Cannot resolve target path: " << fullPath.c_str();
-#endif
-        return false;
-    }
-
-    std::string base(resolvedBase);
-    std::string target(resolvedTarget);
-
-    // Ensure target starts with base
-    #ifdef _WIN32
-        const char sep = '\\';
-    #else
-        const char sep = '/';
-    #endif
-    bool result = target.compare(0, base.length(), base) == 0 &&
-         (target.length() == base.length() || target[base.length()] == sep);
-
-    if (!result) {
-#ifdef DEBUG_PARSER
-        vWarning << "Error: Dangerous path blocked: " << fullPath.c_str();
-#endif
-    }
-    return result;
-}
-
 /*
  *  std::to_string() function is missing in VS2017
  *  so this is workaround for windows build
  */
 #include <sstream>
-template <class T>
-static std::string toString(const T &value)
-{
+template<class T>
+static std::string toString(const T &value) {
     std::ostringstream os;
     os << value;
     return os.str();
@@ -966,37 +759,45 @@ static std::string toString(const T &value)
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/layers/shape.json
  *
  */
-model::Asset *LottieParserImpl::parseAsset()
+std::shared_ptr<LOTAsset> LottieParserImpl::parseAsset()
 {
-    auto        asset = allocator().make<model::Asset>();
-    std::string filename;
-    std::string relativePath;
-    bool        embeddedResource = false;
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
+    std::shared_ptr<LOTAsset> sharedAsset = std::make_shared<LOTAsset>();
+    LOTAsset *                asset = sharedAsset.get();
+    std::string               filename;
+    std::string               relativePath;
+    bool                      embededResource = false;
     EnterObject();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "w")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             asset->mWidth = GetInt();
         } else if (0 == strcmp(key, "h")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             asset->mHeight = GetInt();
         } else if (0 == strcmp(key, "p")) { /* image name */
-            asset->mAssetType = model::Asset::Type::Image;
-            filename = GetStringObject();
+            asset->mAssetType = LOTAsset::Type::Image;
+            RAPIDJSON_ASSERT(PeekType() == kStringType);
+            filename = std::string(GetString());
         } else if (0 == strcmp(key, "u")) { /* relative image path */
-            relativePath = GetStringObject();
+            RAPIDJSON_ASSERT(PeekType() == kStringType);
+            relativePath = std::string(GetString());
         } else if (0 == strcmp(key, "e")) { /* relative image path */
-            embeddedResource = GetInt();
+            embededResource = GetInt();
         } else if (0 == strcmp(key, "id")) { /* reference id*/
             if (PeekType() == kStringType) {
-                asset->mRefId = GetStringObject();
+                asset->mRefId = std::string(GetString());
             } else {
+                RAPIDJSON_ASSERT(PeekType() == kNumberType);
                 asset->mRefId = toString(GetInt());
             }
         } else if (0 == strcmp(key, "layers")) {
-            asset->mAssetType = model::Asset::Type::Precomp;
+            asset->mAssetType = LOTAsset::Type::Precomp;
+            RAPIDJSON_ASSERT(PeekType() == kArrayType);
             EnterArray();
             bool staticFlag = true;
             while (NextArrayValue()) {
-                auto layer = parseLayer();
+                std::shared_ptr<LOTData> layer = parseLayer();
                 if (layer) {
                     staticFlag = staticFlag && layer->isStatic();
                     asset->mLayers.push_back(layer);
@@ -1011,33 +812,30 @@ model::Asset *LottieParserImpl::parseAsset()
         }
     }
 
-    if (asset->mAssetType == model::Asset::Type::Image && !filename.empty()) {
-        if (embeddedResource) {
-            // embedded resource should start with "data:"
-            // URL Scheme: "data:[<mediatype>][;base64],<data>"
-            if (filename.compare(0, 5, "data:") == 0 && filename.find(',') != std::string::npos) {
+    if (asset->mAssetType == LOTAsset::Type::Image) {
+        if (embededResource) {
+            // embeder resource should start with "data:"
+            if (filename.compare(0, 5, "data:") == 0) {
                 asset->loadImageData(convertFromBase64(filename));
             }
         } else {
-            // reject dangerous paths
-            if (isResourcePathSafe(mDirPath, relativePath + filename)) {
-                asset->loadImagePath(mDirPath + relativePath + filename);
-            }
+            asset->loadImagePath(mDirPath + relativePath + filename);
         }
     }
 
-    return asset;
+    return sharedAsset;
 }
 
-void LottieParserImpl::parseLayers(model::Composition *comp)
+void LottieParserImpl::parseLayers(LOTCompositionData *comp)
 {
-    comp->mRootLayer = allocator().make<model::Layer>();
-    comp->mRootLayer->mLayerType = model::Layer::Type::Precomp;
-    comp->mRootLayer->setName("__");
+    comp->mRootLayer = std::make_shared<LOTLayerData>();
+    comp->mRootLayer->mLayerType = LayerType::Precomp;
+    comp->mRootLayer->mName = std::string("__");
     bool staticFlag = true;
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
     EnterArray();
     while (NextArrayValue()) {
-        auto layer = parseLayer();
+        std::shared_ptr<LOTData> layer = parseLayer(true);
         if (layer) {
             staticFlag = staticFlag && layer->isStatic();
             comp->mRootLayer->mChildren.push_back(layer);
@@ -1046,12 +844,10 @@ void LottieParserImpl::parseLayers(model::Composition *comp)
     comp->mRootLayer->setStatic(staticFlag);
 }
 
-model::Color LottieParserImpl::toColor(const char *str)
+LottieColor LottieParserImpl::toColor(const char *str)
 {
-    if (!str) return {};
-
-    model::Color color;
-    auto         len = strlen(str);
+    LottieColor color;
+    auto len = strlen(str);
 
     // some resource has empty color string
     // return a default color for those cases.
@@ -1070,53 +866,79 @@ model::Color LottieParserImpl::toColor(const char *str)
     tmp[1] = str[6];
     color.b = std::strtol(tmp, nullptr, 16) / 255.0f;
 
+    return applyReplacements(color);
+}
+
+LottieColor LottieParserImpl::applyReplacements(const LottieColor &color)
+{
+    if (mColorReplacements.empty()) {
+        return color;
+    }
+    const auto convert = [](float value) {
+        return std::uint32_t(
+            std::round(std::min(std::max(value, 0.f), 1.f) * 255.));
+    };
+    const auto part = [](std::uint32_t value, int shift) {
+        return float((value >> shift) & 0xFFU) / 255.f;
+    };
+    const auto converted =
+        convert(color.b) | (convert(color.g) << 8) | (convert(color.r) << 16);
+    for (const auto &pair : mColorReplacements) {
+        const auto key = pair.first;
+        const auto value = pair.second;
+        if (key == converted) {
+            return LottieColor(part(value, 16), part(value, 8), part(value, 0));
+        }
+    }
     return color;
 }
 
-model::MatteType LottieParserImpl::getMatteType()
+MatteType LottieParserImpl::getMatteType()
 {
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
     switch (GetInt()) {
     case 1:
-        return model::MatteType::Alpha;
+        return MatteType::Alpha;
         break;
     case 2:
-        return model::MatteType::AlphaInv;
+        return MatteType::AlphaInv;
         break;
     case 3:
-        return model::MatteType::Luma;
+        return MatteType::Luma;
         break;
     case 4:
-        return model::MatteType::LumaInv;
+        return MatteType::LumaInv;
         break;
     default:
-        return model::MatteType::None;
+        return MatteType::None;
         break;
     }
 }
 
-model::Layer::Type LottieParserImpl::getLayerType()
+LayerType LottieParserImpl::getLayerType()
 {
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
     switch (GetInt()) {
     case 0:
-        return model::Layer::Type::Precomp;
+        return LayerType::Precomp;
         break;
     case 1:
-        return model::Layer::Type::Solid;
+        return LayerType::Solid;
         break;
     case 2:
-        return model::Layer::Type::Image;
+        return LayerType::Image;
         break;
     case 3:
-        return model::Layer::Type::Null;
+        return LayerType::Null;
         break;
     case 4:
-        return model::Layer::Type::Shape;
+        return LayerType::Shape;
         break;
     case 5:
-        return model::Layer::Type::Text;
+        return LayerType::Text;
         break;
     default:
-        return model::Layer::Type::Null;
+        return LayerType::Null;
         break;
     }
 }
@@ -1125,9 +947,12 @@ model::Layer::Type LottieParserImpl::getLayerType()
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/layers/shape.json
  *
  */
-model::Layer *LottieParserImpl::parseLayer()
+std::shared_ptr<LOTData> LottieParserImpl::parseLayer(bool record)
 {
-    model::Layer *layer = allocator().make<model::Layer>();
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
+    std::shared_ptr<LOTLayerData> sharedLayer =
+        std::make_shared<LOTLayerData>();
+    LOTLayerData *layer = sharedLayer.get();
     curLayerRef = layer;
     bool ddd = true;
     EnterObject();
@@ -1135,35 +960,46 @@ model::Layer *LottieParserImpl::parseLayer()
         if (0 == strcmp(key, "ty")) { /* Type of layer*/
             layer->mLayerType = getLayerType();
         } else if (0 == strcmp(key, "nm")) { /*Layer name*/
-            layer->setName(GetString());
+            RAPIDJSON_ASSERT(PeekType() == kStringType);
+            layer->mName = GetString();
         } else if (0 == strcmp(key, "ind")) { /*Layer index in AE. Used for
                                                  parenting and expressions.*/
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             layer->mId = GetInt();
         } else if (0 == strcmp(key, "ddd")) { /*3d layer */
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             ddd = GetInt();
         } else if (0 ==
                    strcmp(key,
                           "parent")) { /*Layer Parent. Uses "ind" of parent.*/
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             layer->mParentId = GetInt();
         } else if (0 == strcmp(key, "refId")) { /*preComp Layer reference id*/
-            layer->extra()->mPreCompRefId = GetStringObject();
+            RAPIDJSON_ASSERT(PeekType() == kStringType);
+            layer->extra()->mPreCompRefId = std::string(GetString());
             layer->mHasGradient = true;
-            mLayersToUpdate.push_back(layer);
+            mLayersToUpdate.push_back(sharedLayer);
         } else if (0 == strcmp(key, "sr")) {  // "Layer Time Stretching"
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             layer->mTimeStreatch = GetDouble();
         } else if (0 == strcmp(key, "tm")) {  // time remapping
             parseProperty(layer->extra()->mTimeRemap);
         } else if (0 == strcmp(key, "ip")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             layer->mInFrame = std::lround(GetDouble());
         } else if (0 == strcmp(key, "op")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             layer->mOutFrame = std::lround(GetDouble());
         } else if (0 == strcmp(key, "st")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             layer->mStartFrame = GetDouble();
         } else if (0 == strcmp(key, "bm")) {
             layer->mBlendMode = getBlendMode();
         } else if (0 == strcmp(key, "ks")) {
-            EnterObject();
-            layer->mTransform = parseTransformObject(ddd);
+            if (PeekType() == kObjectType) {
+                EnterObject();
+                layer->mTransform = parseTransformObject(ddd);
+            }
         } else if (0 == strcmp(key, "shapes")) {
             parseShapesAttr(layer);
         } else if (0 == strcmp(key, "w")) {
@@ -1185,7 +1021,7 @@ model::Layer *LottieParserImpl::parseLayer()
         } else if (0 == strcmp(key, "ao")) {
             layer->mAutoOrient = GetInt();
         } else if (0 == strcmp(key, "hd")) {
-            layer->setHidden(GetBool());
+            layer->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vWarning << "Layer Attribute Skipped : " << key;
@@ -1199,10 +1035,6 @@ model::Layer *LottieParserImpl::parseLayer()
         return nullptr;
     }
 
-    // make sure layer data is not corrupted.
-    if (layer->hasParent() && (layer->id() == layer->parentId()))
-        return nullptr;
-
     if (layer->mExtra) layer->mExtra->mCompRef = compRef;
 
     if (layer->hidden()) {
@@ -1210,15 +1042,15 @@ model::Layer *LottieParserImpl::parseLayer()
         // transform matrix(when it is a parent of some other layer)
         // so force it to be a Null Layer and release all resource.
         layer->setStatic(layer->mTransform->isStatic());
-        layer->mLayerType = model::Layer::Type::Null;
+        layer->mLayerType = LayerType::Null;
         layer->mChildren = {};
-        return layer;
+        return sharedLayer;
     }
 
     // update the static property of layer
     bool staticFlag = true;
     for (const auto &child : layer->mChildren) {
-        staticFlag &= child->isStatic();
+        staticFlag &= child.get()->isStatic();
     }
 
     if (layer->hasMask() && layer->mExtra) {
@@ -1229,21 +1061,28 @@ model::Layer *LottieParserImpl::parseLayer()
 
     layer->setStatic(staticFlag && layer->mTransform->isStatic());
 
-    return layer;
+    if (record) {
+        mLayerInfoList.push_back(
+            LayerInfo(layer->mName, layer->mInFrame, layer->mOutFrame));
+    }
+    return sharedLayer;
 }
 
-void LottieParserImpl::parseMaskProperty(model::Layer *layer)
+void LottieParserImpl::parseMaskProperty(LOTLayerData *layer)
 {
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
     EnterArray();
     while (NextArrayValue()) {
         layer->extra()->mMasks.push_back(parseMaskObject());
     }
 }
 
-model::Mask *LottieParserImpl::parseMaskObject()
+std::shared_ptr<LOTMaskData> LottieParserImpl::parseMaskObject()
 {
-    auto obj = allocator().make<model::Mask>();
+    std::shared_ptr<LOTMaskData> sharedMask = std::make_shared<LOTMaskData>();
+    LOTMaskData *                obj = sharedMask.get();
 
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
     EnterObject();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "inv")) {
@@ -1251,27 +1090,27 @@ model::Mask *LottieParserImpl::parseMaskObject()
         } else if (0 == strcmp(key, "mode")) {
             const char *str = GetString();
             if (!str) {
-                obj->mMode = model::Mask::Mode::None;
+                obj->mMode = LOTMaskData::Mode::None;
                 continue;
             }
             switch (str[0]) {
             case 'n':
-                obj->mMode = model::Mask::Mode::None;
+                obj->mMode = LOTMaskData::Mode::None;
                 break;
             case 'a':
-                obj->mMode = model::Mask::Mode::Add;
+                obj->mMode = LOTMaskData::Mode::Add;
                 break;
             case 's':
-                obj->mMode = model::Mask::Mode::Substarct;
+                obj->mMode = LOTMaskData::Mode::Substarct;
                 break;
             case 'i':
-                obj->mMode = model::Mask::Mode::Intersect;
+                obj->mMode = LOTMaskData::Mode::Intersect;
                 break;
             case 'f':
-                obj->mMode = model::Mask::Mode::Difference;
+                obj->mMode = LOTMaskData::Mode::Difference;
                 break;
             default:
-                obj->mMode = model::Mask::Mode::None;
+                obj->mMode = LOTMaskData::Mode::None;
                 break;
             }
         } else if (0 == strcmp(key, "pt")) {
@@ -1283,32 +1122,27 @@ model::Mask *LottieParserImpl::parseMaskObject()
         }
     }
     obj->mIsStatic = obj->mShape.isStatic() && obj->mOpacity.isStatic();
-    return obj;
+    return sharedMask;
 }
 
-void LottieParserImpl::parseShapesAttr(model::Layer *layer)
+void LottieParserImpl::parseShapesAttr(LOTLayerData *layer)
 {
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
     EnterArray();
     while (NextArrayValue()) {
         parseObject(layer);
     }
 }
 
-model::Object *LottieParserImpl::parseObjectTypeAttr()
+std::shared_ptr<LOTData> LottieParserImpl::parseObjectTypeAttr()
 {
+    RAPIDJSON_ASSERT(PeekType() == kStringType);
     const char *type = GetString();
-    if (!type) {
-        vWarning << "No object type specified";
-        return nullptr;
-    }
     if (0 == strcmp(type, "gr")) {
         return parseGroupObject();
     } else if (0 == strcmp(type, "rc")) {
         return parseRectObject();
-    } else if (0 == strcmp(type, "rd")) {
-        curLayerRef->mHasRoundedCorner = true;
-        return parseRoundedCorner();
-    }  else if (0 == strcmp(type, "el")) {
+    } else if (0 == strcmp(type, "el")) {
         return parseEllipseObject();
     } else if (0 == strcmp(type, "tr")) {
         return parseTransformObject();
@@ -1343,69 +1177,40 @@ model::Object *LottieParserImpl::parseObjectTypeAttr()
     }
 }
 
-void LottieParserImpl::parseObject(model::Group *parent)
+void LottieParserImpl::parseObject(LOTGroupData *parent)
 {
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
     EnterObject();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "ty")) {
             auto child = parseObjectTypeAttr();
-            if (child && !child->hidden()) {
-                if (child->type() == model::Object::Type::RoundedCorner) {
-                    updateRoundedCorner(parent, static_cast<model::RoundedCorner *>(child));
-                }
-                parent->mChildren.push_back(child);
-            }
+            if (child && !child->hidden()) parent->mChildren.push_back(child);
         } else {
             Skip(key);
         }
     }
 }
 
-void LottieParserImpl::updateRoundedCorner(model::Group *group, model::RoundedCorner *rc)
+std::shared_ptr<LOTData> LottieParserImpl::parseGroupObject()
 {
-    for(auto &e : group->mChildren)
-    {
-        if (e->type() == model::Object::Type::Rect) {
-            static_cast<model::Rect *>(e)->mRoundedCorner = rc;
-            if (!rc->isStatic()) {
-                e->setStatic(false);
-                group->setStatic(false);
-                //@TODO need to propagate.
-            }
-        } else if ( e->type() == model::Object::Type::Group) {
-            updateRoundedCorner(static_cast<model::Group *>(e), rc);
-        }
-    }
-}
+    std::shared_ptr<LOTShapeGroupData> sharedGroup =
+        std::make_shared<LOTShapeGroupData>();
 
-model::Object *LottieParserImpl::parseGroupObject()
-{
-    auto group = allocator().make<model::Group>();
-
-    bool tooDeep = mGroupDepth >= kMaxModelTreeDepth;
-    if (tooDeep) {
-        vWarning << "Max shape-group nesting depth (" << kMaxModelTreeDepth << ") exceeded, discarding deeper content";
-    }
-
+    LOTShapeGroupData *group = sharedGroup.get();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            group->setName(GetString());
+            group->mName = GetString();
         } else if (0 == strcmp(key, "it")) {
-            if (tooDeep) {
-                Skip(key);
-                continue;
-            }
+            RAPIDJSON_ASSERT(PeekType() == kArrayType);
             EnterArray();
-            ++mGroupDepth;
             while (NextArrayValue()) {
+                RAPIDJSON_ASSERT(PeekType() == kObjectType);
                 parseObject(group);
             }
-            --mGroupDepth;
             if (!group->mChildren.empty()
-                    && group->mChildren.back()->type()
-                            == model::Object::Type::Transform) {
-                group->mTransform =
-                    static_cast<model::Transform *>(group->mChildren.back());
+                && group->mChildren.back()->mType == LOTData::Type::Transform) {
+                group->mTransform = std::static_pointer_cast<LOTTransformData>(
+                    group->mChildren.back());
                 group->mChildren.pop_back();
             }
         } else {
@@ -1414,26 +1219,27 @@ model::Object *LottieParserImpl::parseGroupObject()
     }
     bool staticFlag = true;
     for (const auto &child : group->mChildren) {
-        staticFlag &= child->isStatic();
+        staticFlag &= child.get()->isStatic();
     }
 
     if (group->mTransform) {
         group->setStatic(staticFlag && group->mTransform->isStatic());
     }
 
-    return group;
+    return sharedGroup;
 }
 
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/rect.json
  */
-model::Rect *LottieParserImpl::parseRectObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseRectObject()
 {
-    auto obj = allocator().make<model::Rect>();
+    std::shared_ptr<LOTRectData> sharedRect = std::make_shared<LOTRectData>();
+    LOTRectData *                obj = sharedRect.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "p")) {
             parseProperty(obj->mPos);
         } else if (0 == strcmp(key, "s")) {
@@ -1443,48 +1249,28 @@ model::Rect *LottieParserImpl::parseRectObject()
         } else if (0 == strcmp(key, "d")) {
             obj->mDirection = GetInt();
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
             Skip(key);
         }
     }
     obj->setStatic(obj->mPos.isStatic() && obj->mSize.isStatic() &&
                    obj->mRound.isStatic());
-    return obj;
-}
-
-/*
- * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/rect.json
- */
-model::RoundedCorner *LottieParserImpl::parseRoundedCorner()
-{
-    auto obj = allocator().make<model::RoundedCorner>();
-
-    while (const char *key = NextObjectKey()) {
-        if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
-        } else if (0 == strcmp(key, "r")) {
-            parseProperty(obj->mRadius);
-        } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
-        } else {
-            Skip(key);
-        }
-    }
-    obj->setStatic(obj->mRadius.isStatic());
-    return obj;
+    return sharedRect;
 }
 
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/ellipse.json
  */
-model::Ellipse *LottieParserImpl::parseEllipseObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseEllipseObject()
 {
-    auto obj = allocator().make<model::Ellipse>();
+    std::shared_ptr<LOTEllipseData> sharedEllipse =
+        std::make_shared<LOTEllipseData>();
+    LOTEllipseData *obj = sharedEllipse.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "p")) {
             parseProperty(obj->mPos);
         } else if (0 == strcmp(key, "s")) {
@@ -1492,31 +1278,33 @@ model::Ellipse *LottieParserImpl::parseEllipseObject()
         } else if (0 == strcmp(key, "d")) {
             obj->mDirection = GetInt();
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
             Skip(key);
         }
     }
     obj->setStatic(obj->mPos.isStatic() && obj->mSize.isStatic());
-    return obj;
+    return sharedEllipse;
 }
 
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/shape.json
  */
-model::Path *LottieParserImpl::parseShapeObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseShapeObject()
 {
-    auto obj = allocator().make<model::Path>();
+    std::shared_ptr<LOTShapeData> sharedShape =
+        std::make_shared<LOTShapeData>();
+    LOTShapeData *obj = sharedShape.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "ks")) {
             parseShapeProperty(obj->mShape);
         } else if (0 == strcmp(key, "d")) {
             obj->mDirection = GetInt();
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vDebug << "Shape property ignored :" << key;
@@ -1526,19 +1314,21 @@ model::Path *LottieParserImpl::parseShapeObject()
     }
     obj->setStatic(obj->mShape.isStatic());
 
-    return obj;
+    return sharedShape;
 }
 
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/star.json
  */
-model::Polystar *LottieParserImpl::parsePolystarObject()
+std::shared_ptr<LOTData> LottieParserImpl::parsePolystarObject()
 {
-    auto obj = allocator().make<model::Polystar>();
+    std::shared_ptr<LOTPolystarData> sharedPolystar =
+        std::make_shared<LOTPolystarData>();
+    LOTPolystarData *obj = sharedPolystar.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "p")) {
             parseProperty(obj->mPos);
         } else if (0 == strcmp(key, "pt")) {
@@ -1555,13 +1345,12 @@ model::Polystar *LottieParserImpl::parsePolystarObject()
             parseProperty(obj->mRotation);
         } else if (0 == strcmp(key, "sy")) {
             int starType = GetInt();
-            if (starType == 1) obj->mPolyType = model::Polystar::PolyType::Star;
-            if (starType == 2)
-                obj->mPolyType = model::Polystar::PolyType::Polygon;
+            if (starType == 1) obj->mPolyType = LOTPolystarData::PolyType::Star;
+            if (starType == 2) obj->mPolyType = LOTPolystarData::PolyType::Polygon;
         } else if (0 == strcmp(key, "d")) {
             obj->mDirection = GetInt();
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vDebug << "Polystar property ignored :" << key;
@@ -1575,21 +1364,22 @@ model::Polystar *LottieParserImpl::parsePolystarObject()
         obj->mOuterRadius.isStatic() && obj->mOuterRoundness.isStatic() &&
         obj->mRotation.isStatic());
 
-    return obj;
+    return sharedPolystar;
 }
 
-model::Trim::TrimType LottieParserImpl::getTrimType()
+LOTTrimData::TrimType LottieParserImpl::getTrimType()
 {
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
     switch (GetInt()) {
     case 1:
-        return model::Trim::TrimType::Simultaneously;
+        return LOTTrimData::TrimType::Simultaneously;
         break;
     case 2:
-        return model::Trim::TrimType::Individually;
+        return LOTTrimData::TrimType::Individually;
         break;
     default:
-        Error();
-        return model::Trim::TrimType::Simultaneously;
+        RAPIDJSON_ASSERT(0);
+        return LOTTrimData::TrimType::Simultaneously;
         break;
     }
 }
@@ -1597,13 +1387,14 @@ model::Trim::TrimType LottieParserImpl::getTrimType()
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/trim.json
  */
-model::Trim *LottieParserImpl::parseTrimObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseTrimObject()
 {
-    auto obj = allocator().make<model::Trim>();
+    std::shared_ptr<LOTTrimData> sharedTrim = std::make_shared<LOTTrimData>();
+    LOTTrimData *                obj = sharedTrim.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "s")) {
             parseProperty(obj->mStart);
         } else if (0 == strcmp(key, "e")) {
@@ -1613,7 +1404,7 @@ model::Trim *LottieParserImpl::parseTrimObject()
         } else if (0 == strcmp(key, "m")) {
             obj->mTrimType = getTrimType();
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vDebug << "Trim property ignored :" << key;
@@ -1623,10 +1414,10 @@ model::Trim *LottieParserImpl::parseTrimObject()
     }
     obj->setStatic(obj->mStart.isStatic() && obj->mEnd.isStatic() &&
                    obj->mOffset.isStatic());
-    return obj;
+    return sharedTrim;
 }
 
-void LottieParserImpl::getValue(model::Repeater::Transform &obj)
+void LottieParserImpl::getValue(LOTRepeaterTransform &obj)
 {
     EnterObject();
 
@@ -1649,24 +1440,24 @@ void LottieParserImpl::getValue(model::Repeater::Transform &obj)
     }
 }
 
-model::Repeater *LottieParserImpl::parseReapeaterObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseReapeaterObject()
 {
-    auto obj = allocator().make<model::Repeater>();
-
-    obj->setContent(allocator().make<model::Group>());
+    std::shared_ptr<LOTRepeaterData> sharedRepeater =
+        std::make_shared<LOTRepeaterData>();
+    LOTRepeaterData *obj = sharedRepeater.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "c")) {
             parseProperty(obj->mCopies);
             float maxCopy = 0.0;
             if (!obj->mCopies.isStatic()) {
-                for (auto &keyFrame : obj->mCopies.animation().frames_) {
-                    if (maxCopy < keyFrame.value_.start_)
-                        maxCopy = keyFrame.value_.start_;
-                    if (maxCopy < keyFrame.value_.end_)
-                        maxCopy = keyFrame.value_.end_;
+                for (auto &keyFrame : obj->mCopies.animation().mKeyFrames) {
+                    if (maxCopy < keyFrame.mValue.mStartValue)
+                        maxCopy = keyFrame.mValue.mStartValue;
+                    if (maxCopy < keyFrame.mValue.mEndValue)
+                        maxCopy = keyFrame.mValue.mEndValue;
                 }
             } else {
                 maxCopy = obj->mCopies.value();
@@ -1677,7 +1468,7 @@ model::Repeater *LottieParserImpl::parseReapeaterObject()
         } else if (0 == strcmp(key, "tr")) {
             getValue(obj->mTransform);
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vDebug << "Repeater property ignored :" << key;
@@ -1688,17 +1479,19 @@ model::Repeater *LottieParserImpl::parseReapeaterObject()
     obj->setStatic(obj->mCopies.isStatic() && obj->mOffset.isStatic() &&
                    obj->mTransform.isStatic());
 
-    return obj;
+    return sharedRepeater;
 }
 
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/transform.json
  */
-model::Transform *LottieParserImpl::parseTransformObject(bool ddd)
+std::shared_ptr<LOTTransformData> LottieParserImpl::parseTransformObject(
+    bool ddd)
 {
-    auto objT = allocator().make<model::Transform>();
+    std::shared_ptr<LOTTransformData> sharedTransform =
+        std::make_shared<LOTTransformData>();
 
-    auto obj = allocator().make<model::Transform::Data>();
+    auto obj = std::make_unique<TransformData>();
     if (ddd) {
         obj->createExtraData();
         obj->mExtra->m3DData = true;
@@ -1706,7 +1499,7 @@ model::Transform *LottieParserImpl::parseTransformObject(bool ddd)
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            objT->setName(GetString());
+            sharedTransform->mName = GetString();
         } else if (0 == strcmp(key, "a")) {
             parseProperty(obj->mAnchor);
         } else if (0 == strcmp(key, "p")) {
@@ -1734,15 +1527,21 @@ model::Transform *LottieParserImpl::parseTransformObject(bool ddd)
         } else if (0 == strcmp(key, "o")) {
             parseProperty(obj->mOpacity);
         } else if (0 == strcmp(key, "hd")) {
-            objT->setHidden(GetBool());
+            sharedTransform->mHidden = GetBool();
         } else if (0 == strcmp(key, "rx")) {
-            if (!obj->mExtra) return nullptr;
+            if (!obj->mExtra) {
+                return sharedTransform;
+            }
             parseProperty(obj->mExtra->m3DRx);
         } else if (0 == strcmp(key, "ry")) {
-            if (!obj->mExtra) return nullptr;
+            if (!obj->mExtra) {
+                return sharedTransform;
+            }
             parseProperty(obj->mExtra->m3DRy);
         } else if (0 == strcmp(key, "rz")) {
-            if (!obj->mExtra) return nullptr;
+            if (!obj->mExtra) {
+                return sharedTransform;
+            }
             parseProperty(obj->mExtra->m3DRz);
         } else {
             Skip(key);
@@ -1752,28 +1551,30 @@ model::Transform *LottieParserImpl::parseTransformObject(bool ddd)
                     obj->mRotation.isStatic() && obj->mScale.isStatic() &&
                     obj->mOpacity.isStatic();
     if (obj->mExtra) {
-        isStatic = isStatic && obj->mExtra->m3DRx.isStatic() &&
+        isStatic = isStatic &&
+                   obj->mExtra->m3DRx.isStatic() &&
                    obj->mExtra->m3DRy.isStatic() &&
                    obj->mExtra->m3DRz.isStatic() &&
                    obj->mExtra->mSeparateX.isStatic() &&
                    obj->mExtra->mSeparateY.isStatic();
     }
 
-    objT->set(obj, isStatic);
+    sharedTransform->set(std::move(obj), isStatic);
 
-    return objT;
+    return sharedTransform;
 }
 
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/fill.json
  */
-model::Fill *LottieParserImpl::parseFillObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseFillObject()
 {
-    auto obj = allocator().make<model::Fill>();
+    std::shared_ptr<LOTFillData> sharedFill = std::make_shared<LOTFillData>();
+    LOTFillData *                obj = sharedFill.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "c")) {
             parseProperty(obj->mColor);
         } else if (0 == strcmp(key, "o")) {
@@ -1783,7 +1584,7 @@ model::Fill *LottieParserImpl::parseFillObject()
         } else if (0 == strcmp(key, "r")) {
             obj->mFillRule = getFillRule();
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vWarning << "Fill property skipped = " << key;
@@ -1793,7 +1594,7 @@ model::Fill *LottieParserImpl::parseFillObject()
     }
     obj->setStatic(obj->mColor.isStatic() && obj->mOpacity.isStatic());
 
-    return obj;
+    return sharedFill;
 }
 
 /*
@@ -1801,6 +1602,7 @@ model::Fill *LottieParserImpl::parseFillObject()
  */
 CapStyle LottieParserImpl::getLineCap()
 {
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
     switch (GetInt()) {
     case 1:
         return CapStyle::Flat;
@@ -1816,6 +1618,7 @@ CapStyle LottieParserImpl::getLineCap()
 
 FillRule LottieParserImpl::getFillRule()
 {
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
     switch (GetInt()) {
     case 1:
         return FillRule::Winding;
@@ -1834,6 +1637,7 @@ FillRule LottieParserImpl::getFillRule()
  */
 JoinStyle LottieParserImpl::getLineJoin()
 {
+    RAPIDJSON_ASSERT(PeekType() == kNumberType);
     switch (GetInt()) {
     case 1:
         return JoinStyle::Miter;
@@ -1850,13 +1654,15 @@ JoinStyle LottieParserImpl::getLineJoin()
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/stroke.json
  */
-model::Stroke *LottieParserImpl::parseStrokeObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseStrokeObject()
 {
-    auto obj = allocator().make<model::Stroke>();
+    std::shared_ptr<LOTStrokeData> sharedStroke =
+        std::make_shared<LOTStrokeData>();
+    LOTStrokeData *obj = sharedStroke.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "c")) {
             parseProperty(obj->mColor);
         } else if (0 == strcmp(key, "o")) {
@@ -1870,11 +1676,12 @@ model::Stroke *LottieParserImpl::parseStrokeObject()
         } else if (0 == strcmp(key, "lj")) {
             obj->mJoinStyle = getLineJoin();
         } else if (0 == strcmp(key, "ml")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             obj->mMiterLimit = GetDouble();
         } else if (0 == strcmp(key, "d")) {
             parseDashProperty(obj->mDash);
         } else if (0 == strcmp(key, "hd")) {
-            obj->setHidden(GetBool());
+            obj->mHidden = GetBool();
         } else {
 #ifdef DEBUG_PARSER
             vWarning << "Stroke property skipped = " << key;
@@ -1884,13 +1691,13 @@ model::Stroke *LottieParserImpl::parseStrokeObject()
     }
     obj->setStatic(obj->mColor.isStatic() && obj->mOpacity.isStatic() &&
                    obj->mWidth.isStatic() && obj->mDash.isStatic());
-    return obj;
+    return sharedStroke;
 }
 
-void LottieParserImpl::parseGradientProperty(model::Gradient *obj,
-                                             const char *     key)
+void LottieParserImpl::parseGradientProperty(LOTGradient *obj, const char *key)
 {
     if (0 == strcmp(key, "t")) {
+        RAPIDJSON_ASSERT(PeekType() == kNumberType);
         obj->mGradientType = GetInt();
     } else if (0 == strcmp(key, "o")) {
         parseProperty(obj->mOpacity);
@@ -1914,7 +1721,7 @@ void LottieParserImpl::parseGradientProperty(model::Gradient *obj,
             }
         }
     } else if (0 == strcmp(key, "hd")) {
-        obj->setHidden(GetBool());
+        obj->mHidden = GetBool();
     } else {
 #ifdef DEBUG_PARSER
         vWarning << "Gradient property skipped = " << key;
@@ -1930,26 +1737,30 @@ void LottieParserImpl::parseGradientProperty(model::Gradient *obj,
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/gfill.json
  */
-model::GradientFill *LottieParserImpl::parseGFillObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseGFillObject()
 {
-    auto obj = allocator().make<model::GradientFill>();
+    std::shared_ptr<LOTGFillData> sharedGFill =
+        std::make_shared<LOTGFillData>();
+    LOTGFillData *obj = sharedGFill.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "r")) {
             obj->mFillRule = getFillRule();
         } else {
             parseGradientProperty(obj, key);
         }
     }
-    return obj;
+    return sharedGFill;
 }
 
-void LottieParserImpl::parseDashProperty(model::Dash &dash)
+void LottieParserImpl::parseDashProperty(LOTDashProperty &dash)
 {
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
     EnterArray();
     while (NextArrayValue()) {
+        RAPIDJSON_ASSERT(PeekType() == kObjectType);
         EnterObject();
         while (const char *key = NextObjectKey()) {
             if (0 == strcmp(key, "v")) {
@@ -1965,13 +1776,15 @@ void LottieParserImpl::parseDashProperty(model::Dash &dash)
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/shapes/gstroke.json
  */
-model::GradientStroke *LottieParserImpl::parseGStrokeObject()
+std::shared_ptr<LOTData> LottieParserImpl::parseGStrokeObject()
 {
-    auto obj = allocator().make<model::GradientStroke>();
+    std::shared_ptr<LOTGStrokeData> sharedGStroke =
+        std::make_shared<LOTGStrokeData>();
+    LOTGStrokeData *obj = sharedGStroke.get();
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "nm")) {
-            obj->setName(GetString());
+            obj->mName = GetString();
         } else if (0 == strcmp(key, "w")) {
             parseProperty(obj->mWidth);
         } else if (0 == strcmp(key, "lc")) {
@@ -1979,6 +1792,7 @@ model::GradientStroke *LottieParserImpl::parseGStrokeObject()
         } else if (0 == strcmp(key, "lj")) {
             obj->mJoinStyle = getLineJoin();
         } else if (0 == strcmp(key, "ml")) {
+            RAPIDJSON_ASSERT(PeekType() == kNumberType);
             obj->mMiterLimit = GetDouble();
         } else if (0 == strcmp(key, "d")) {
             parseDashProperty(obj->mDash);
@@ -1989,13 +1803,15 @@ model::GradientStroke *LottieParserImpl::parseGStrokeObject()
 
     obj->setStatic(obj->isStatic() && obj->mWidth.isStatic() &&
                    obj->mDash.isStatic());
-    return obj;
+    return sharedGStroke;
 }
 
 void LottieParserImpl::getValue(std::vector<VPointF> &v)
 {
+    RAPIDJSON_ASSERT(PeekType() == kArrayType);
     EnterArray();
     while (NextArrayValue()) {
+        RAPIDJSON_ASSERT(PeekType() == kArrayType);
         EnterArray();
         VPointF pt;
         getValue(pt);
@@ -2032,11 +1848,11 @@ void LottieParserImpl::getValue(float &val)
     } else if (PeekType() == kNumberType) {
         val = GetDouble();
     } else {
-        Error();
+        RAPIDJSON_ASSERT(0);
     }
 }
 
-void LottieParserImpl::getValue(model::Color &color)
+void LottieParserImpl::getValue(LottieColor &color)
 {
     float val[4] = {0.f};
     int   i = 0;
@@ -2048,15 +1864,10 @@ void LottieParserImpl::getValue(model::Color &color)
             val[i++] = value;
         }
     }
-
-    if (mColorFilter) mColorFilter(val[0], val[1], val[2]);
-
-    color.r = val[0];
-    color.g = val[1];
-    color.b = val[2];
+    color = applyReplacements(LottieColor(val[0], val[1], val[2]));
 }
 
-void LottieParserImpl::getValue(model::Gradient::Data &grad)
+void LottieParserImpl::getValue(LottieGradient &grad)
 {
     if (PeekType() == kArrayType) EnterArray();
 
@@ -2075,13 +1886,17 @@ void LottieParserImpl::getValue(int &val)
     } else if (PeekType() == kNumberType) {
         val = GetInt();
     } else {
-        Error();
+        RAPIDJSON_ASSERT(0);
     }
 }
 
-void LottieParserImpl::parsePathInfo()
+void LottieParserImpl::getValue(LottieShapeData &obj)
 {
-    mPathInfo.reset();
+    std::vector<VPointF> inPoint;  /* "i" */
+    std::vector<VPointF> outPoint; /* "o" */
+    std::vector<VPointF> vertices; /* "v" */
+    std::vector<VPointF> points;
+    bool                 closed = false;
 
     /*
      * The shape object could be wrapped by a array
@@ -2090,37 +1905,66 @@ void LottieParserImpl::parsePathInfo()
     bool arrayWrapper = (PeekType() == kArrayType);
     if (arrayWrapper) EnterArray();
 
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
     EnterObject();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "i")) {
-            getValue(mPathInfo.mInPoint);
+            getValue(inPoint);
         } else if (0 == strcmp(key, "o")) {
-            getValue(mPathInfo.mOutPoint);
+            getValue(outPoint);
         } else if (0 == strcmp(key, "v")) {
-            getValue(mPathInfo.mVertices);
+            getValue(vertices);
         } else if (0 == strcmp(key, "c")) {
-            mPathInfo.mClosed = GetBool();
+            closed = GetBool();
         } else {
-            Error();
+            RAPIDJSON_ASSERT(0);
             Skip(nullptr);
         }
     }
     // exit properly from the array
     if (arrayWrapper) NextArrayValue();
 
-    mPathInfo.convert();
-}
+    // shape data could be empty.
+    if (inPoint.empty() || outPoint.empty() || vertices.empty()) return;
 
-void LottieParserImpl::getValue(model::PathData &obj)
-{
-    parsePathInfo();
-    obj.mPoints = mPathInfo.mResult;
-    obj.mClosed = mPathInfo.mClosed;
+    /*
+     * Convert the AE shape format to
+     * list of bazier curves
+     * The final structure will be Move +size*Cubic + Cubic (if the path is
+     * closed one)
+     */
+    if (inPoint.size() != outPoint.size() ||
+        inPoint.size() != vertices.size()) {
+        vCritical << "The Shape data are corrupted";
+        points = std::vector<VPointF>();
+    } else {
+        auto size = vertices.size();
+        points.reserve(3 * size + 4);
+        points.push_back(vertices[0]);
+        for (size_t i = 1; i < size; i++) {
+            points.push_back(vertices[i - 1] +
+                             outPoint[i - 1]);  // CP1 = start + outTangent
+            points.push_back(vertices[i] +
+                             inPoint[i]);   // CP2 = end + inTangent
+            points.push_back(vertices[i]);  // end point
+        }
+
+        if (closed) {
+            points.push_back(vertices[size - 1] +
+                             outPoint[size - 1]);  // CP1 = start + outTangent
+            points.push_back(vertices[0] +
+                             inPoint[0]);   // CP2 = end + inTangent
+            points.push_back(vertices[0]);  // end point
+        }
+    }
+    obj.mPoints = std::move(points);
+    obj.mClosed = closed;
 }
 
 VPointF LottieParserImpl::parseInperpolatorPoint()
 {
     VPointF cp;
+    RAPIDJSON_ASSERT(PeekType() == kObjectType);
     EnterObject();
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "x")) {
@@ -2134,24 +1978,29 @@ VPointF LottieParserImpl::parseInperpolatorPoint()
 }
 
 template <typename T>
-bool LottieParserImpl::parseKeyFrameValue(
-    const char *key, model::Value<T, model::Position> &value)
+bool LottieParserImpl::parseKeyFrameValue(const char *, LOTKeyFrameValue<T> &)
+{
+    return false;
+}
+
+template <>
+bool LottieParserImpl::parseKeyFrameValue(const char *               key,
+                                          LOTKeyFrameValue<VPointF> &value)
 {
     if (0 == strcmp(key, "ti")) {
-        value.hasTangent_ = true;
-        getValue(value.inTangent_);
+        value.mPathKeyFrame = true;
+        getValue(value.mInTangent);
     } else if (0 == strcmp(key, "to")) {
-        value.hasTangent_ = true;
-        getValue(value.outTangent_);
+        value.mPathKeyFrame = true;
+        getValue(value.mOutTangent);
     } else {
         return false;
     }
     return true;
 }
 
-VInterpolator *LottieParserImpl::interpolator(VPointF     inTangent,
-                                              VPointF     outTangent,
-                                              std::string key)
+std::shared_ptr<VInterpolator> LottieParserImpl::interpolator(
+    VPointF inTangent, VPointF outTangent, std::string key)
 {
     if (key.empty()) {
         std::array<char, 20> temp;
@@ -2166,7 +2015,8 @@ VInterpolator *LottieParserImpl::interpolator(VPointF     inTangent,
         return search->second;
     }
 
-    auto obj = allocator().make<VInterpolator>(outTangent, inTangent);
+    auto obj = std::make_shared<VInterpolator>(
+        VInterpolator(outTangent, inTangent));
     mInterpolatorCache[std::move(key)] = obj;
     return obj;
 }
@@ -2174,8 +2024,8 @@ VInterpolator *LottieParserImpl::interpolator(VPointF     inTangent,
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/properties/multiDimensionalKeyframed.json
  */
-template <typename T, typename Tag>
-void LottieParserImpl::parseKeyFrame(model::KeyFrames<T, Tag> &obj)
+template <typename T>
+void LottieParserImpl::parseKeyFrame(LOTAnimInfo<T> &obj)
 {
     struct ParsedField {
         std::string interpolatorKey;
@@ -2186,10 +2036,10 @@ void LottieParserImpl::parseKeyFrame(model::KeyFrames<T, Tag> &obj)
     };
 
     EnterObject();
-    ParsedField                              parsed;
-    typename model::KeyFrames<T, Tag>::Frame keyframe;
-    VPointF                                  inTangent;
-    VPointF                                  outTangent;
+    ParsedField    parsed;
+    LOTKeyFrame<T> keyframe;
+    VPointF        inTangent;
+    VPointF        outTangent;
 
     while (const char *key = NextObjectKey()) {
         if (0 == strcmp(key, "i")) {
@@ -2198,31 +2048,33 @@ void LottieParserImpl::parseKeyFrame(model::KeyFrames<T, Tag> &obj)
         } else if (0 == strcmp(key, "o")) {
             outTangent = parseInperpolatorPoint();
         } else if (0 == strcmp(key, "t")) {
-            keyframe.start_ = GetDouble();
+            keyframe.mStartFrame = GetDouble();
         } else if (0 == strcmp(key, "s")) {
             parsed.value = true;
-            getValue(keyframe.value_.start_);
+            getValue(keyframe.mValue.mStartValue);
             continue;
         } else if (0 == strcmp(key, "e")) {
             parsed.noEndValue = false;
-            getValue(keyframe.value_.end_);
+            getValue(keyframe.mValue.mEndValue);
             continue;
         } else if (0 == strcmp(key, "n")) {
             if (PeekType() == kStringType) {
-                parsed.interpolatorKey = GetStringObject();
+                parsed.interpolatorKey = GetString();
             } else {
+                RAPIDJSON_ASSERT(PeekType() == kArrayType);
                 EnterArray();
                 while (NextArrayValue()) {
+                    RAPIDJSON_ASSERT(PeekType() == kStringType);
                     if (parsed.interpolatorKey.empty()) {
-                        parsed.interpolatorKey = GetStringObject();
+                        parsed.interpolatorKey = GetString();
                     } else {
                         // skip rest of the string
-                        Skip(nullptr);
+                        GetString();
                     }
                 }
             }
             continue;
-        } else if (parseKeyFrameValue(key, keyframe.value_)) {
+        } else if (parseKeyFrameValue(key, keyframe.mValue)) {
             continue;
         } else if (0 == strcmp(key, "h")) {
             parsed.hold = GetInt();
@@ -2235,24 +2087,24 @@ void LottieParserImpl::parseKeyFrame(model::KeyFrames<T, Tag> &obj)
         }
     }
 
-    auto &list = obj.frames_;
-    if (!list.empty()) {
+    if (!obj.mKeyFrames.empty()) {
         // update the endFrame value of current keyframe
-        list.back().end_ = keyframe.start_;
+        obj.mKeyFrames.back().mEndFrame = keyframe.mStartFrame;
         // if no end value provided, copy start value to previous frame
         if (parsed.value && parsed.noEndValue) {
-            list.back().value_.end_ = keyframe.value_.start_;
+            obj.mKeyFrames.back().mValue.mEndValue =
+                keyframe.mValue.mStartValue;
         }
     }
 
     if (parsed.hold) {
-        keyframe.value_.end_ = keyframe.value_.start_;
-        keyframe.end_ = keyframe.start_;
-        list.push_back(std::move(keyframe));
+        keyframe.mValue.mEndValue = keyframe.mValue.mStartValue;
+        keyframe.mEndFrame = keyframe.mStartFrame;
+        obj.mKeyFrames.push_back(keyframe);
     } else if (parsed.interpolator) {
-        keyframe.interpolator_ = interpolator(
+        keyframe.mInterpolator = interpolator(
             inTangent, outTangent, std::move(parsed.interpolatorKey));
-        list.push_back(std::move(keyframe));
+        obj.mKeyFrames.push_back(keyframe);
     } else {
         // its the last frame discard.
     }
@@ -2265,7 +2117,7 @@ void LottieParserImpl::parseKeyFrame(model::KeyFrames<T, Tag> &obj)
 /*
  * https://github.com/airbnb/lottie-web/blob/master/docs/json/properties/shape.json
  */
-void LottieParserImpl::parseShapeProperty(model::Property<model::PathData> &obj)
+void LottieParserImpl::parseShapeProperty(LOTAnimatable<LottieShapeData> &obj)
 {
     EnterObject();
     while (const char *key = NextObjectKey()) {
@@ -2273,13 +2125,10 @@ void LottieParserImpl::parseShapeProperty(model::Property<model::PathData> &obj)
             if (PeekType() == kArrayType) {
                 EnterArray();
                 while (NextArrayValue()) {
+                    RAPIDJSON_ASSERT(PeekType() == kObjectType);
                     parseKeyFrame(obj.animation());
                 }
             } else {
-                if (!obj.isStatic()) {
-                    st_ = kError;
-                    return;
-                }
                 getValue(obj.value());
             }
         } else {
@@ -2289,20 +2138,16 @@ void LottieParserImpl::parseShapeProperty(model::Property<model::PathData> &obj)
             Skip(nullptr);
         }
     }
-    obj.cache();
 }
 
-template <typename T, typename Tag>
-void LottieParserImpl::parsePropertyHelper(model::Property<T, Tag> &obj)
+template <typename T>
+void LottieParserImpl::parsePropertyHelper(LOTAnimatable<T> &obj)
 {
     if (PeekType() == kNumberType) {
-        if (!obj.isStatic()) {
-            st_ = kError;
-            return;
-        }
         /*single value property with no animation*/
         getValue(obj.value());
     } else {
+        RAPIDJSON_ASSERT(PeekType() == kArrayType);
         EnterArray();
         while (NextArrayValue()) {
             /* property with keyframe info*/
@@ -2315,17 +2160,13 @@ void LottieParserImpl::parsePropertyHelper(model::Property<T, Tag> &obj)
                  * or array of object without entering the array
                  * thats why this hack is there
                  */
-                if (!obj.isStatic()) {
-                    st_ = kError;
-                    return;
-                }
+                RAPIDJSON_ASSERT(PeekType() == kNumberType);
                 /*multi value property with no animation*/
                 getValue(obj.value());
                 /*break here as we already reached end of array*/
                 break;
             }
         }
-        obj.cache();
     }
 }
 
@@ -2333,7 +2174,7 @@ void LottieParserImpl::parsePropertyHelper(model::Property<T, Tag> &obj)
  * https://github.com/airbnb/lottie-web/tree/master/docs/json/properties
  */
 template <typename T>
-void LottieParserImpl::parseProperty(model::Property<T> &obj)
+void LottieParserImpl::parseProperty(LOTAnimatable<T> &obj)
 {
     EnterObject();
     while (const char *key = NextObjectKey()) {
@@ -2347,9 +2188,9 @@ void LottieParserImpl::parseProperty(model::Property<T> &obj)
 
 #ifdef LOTTIE_DUMP_TREE_SUPPORT
 
-class ObjectInspector {
+class LOTDataInspector {
 public:
-    void visit(model::Composition *obj, std::string level)
+    void visit(LOTCompositionData *obj, std::string level)
     {
         vDebug << " { " << level << "Composition:: a: " << !obj->isStatic()
                << ", v: " << obj->mVersion << ", stFm: " << obj->startFrame()
@@ -2357,11 +2198,11 @@ public:
                << ", W: " << obj->size().width()
                << ", H: " << obj->size().height() << "\n";
         level.append("\t");
-        visit(obj->mRootLayer, level);
+        visit(obj->mRootLayer.get(), level);
         level.erase(level.end() - 1, level.end());
         vDebug << " } " << level << "Composition End\n";
     }
-    void visit(model::Layer *obj, std::string level)
+    void visit(LOTLayerData *obj, std::string level)
     {
         vDebug << level << "{ " << layerType(obj->mLayerType)
                << ", name: " << obj->name() << ", id:" << obj->mId
@@ -2373,7 +2214,7 @@ public:
                << ", W:" << obj->layerSize().width()
                << ", H:" << obj->layerSize().height();
 
-        if (obj->mLayerType == model::Layer::Type::Image)
+        if (obj->mLayerType == LayerType::Image)
             vDebug << level << "\t{ "
                    << "ImageInfo:"
                    << " W :" << obj->extra()->mAsset->mWidth
@@ -2382,93 +2223,88 @@ public:
         else {
             vDebug << level;
         }
-        visitChildren(static_cast<model::Group *>(obj), level);
+        visitChildren(static_cast<LOTGroupData *>(obj), level);
         vDebug << level << "} " << layerType(obj->mLayerType).c_str()
                << ", id: " << obj->mId << "\n";
     }
-    void visitChildren(model::Group *obj, std::string level)
+    void visitChildren(LOTGroupData *obj, std::string level)
     {
         level.append("\t");
-        for (const auto &child : obj->mChildren) visit(child, level);
-        if (obj->mTransform) visit(obj->mTransform, level);
+        for (const auto &child : obj->mChildren) visit(child.get(), level);
+        if (obj->mTransform) visit(obj->mTransform.get(), level);
     }
 
-    void visit(model::Object *obj, std::string level)
+    void visit(LOTData *obj, std::string level)
     {
-        switch (obj->type()) {
-        case model::Object::Type::Repeater: {
-            auto r = static_cast<model::Repeater *>(obj);
+        switch (obj->mType) {
+        case LOTData::Type::Repeater: {
+            auto r = static_cast<LOTRepeaterData *>(obj);
             vDebug << level << "{ Repeater: name: " << obj->name()
                    << " , a:" << !obj->isStatic()
                    << ", copies:" << r->maxCopies()
                    << ", offset:" << r->offset(0);
-            visitChildren(r->mContent, level);
+            visitChildren(r->mContent.get(), level);
             vDebug << level << "} Repeater";
             break;
         }
-        case model::Object::Type::Group: {
-            vDebug << level << "{ Group: name: " << obj->name()
+        case LOTData::Type::ShapeGroup: {
+            vDebug << level << "{ ShapeGroup: name: " << obj->name()
                    << " , a:" << !obj->isStatic();
-            visitChildren(static_cast<model::Group *>(obj), level);
-            vDebug << level << "} Group";
+            visitChildren(static_cast<LOTGroupData *>(obj), level);
+            vDebug << level << "} ShapeGroup";
             break;
         }
-        case model::Object::Type::Layer: {
-            visit(static_cast<model::Layer *>(obj), level);
+        case LOTData::Type::Layer: {
+            visit(static_cast<LOTLayerData *>(obj), level);
             break;
         }
-        case model::Object::Type::Trim: {
+        case LOTData::Type::Trim: {
             vDebug << level << "{ Trim: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::Rect: {
+        case LOTData::Type::Rect: {
             vDebug << level << "{ Rect: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::RoundedCorner: {
-            vDebug << level << "{ RoundedCorner: name: " << obj->name()
-                   << " , a:" << !obj->isStatic() << " }";
-            break;
-        }
-        case model::Object::Type::Ellipse: {
+        case LOTData::Type::Ellipse: {
             vDebug << level << "{ Ellipse: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::Path: {
+        case LOTData::Type::Shape: {
             vDebug << level << "{ Shape: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::Polystar: {
+        case LOTData::Type::Polystar: {
             vDebug << level << "{ Polystar: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::Transform: {
+        case LOTData::Type::Transform: {
             vDebug << level << "{ Transform: name: " << obj->name()
                    << " , a: " << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::Stroke: {
+        case LOTData::Type::Stroke: {
             vDebug << level << "{ Stroke: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::GStroke: {
+        case LOTData::Type::GStroke: {
             vDebug << level << "{ GStroke: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::Fill: {
+        case LOTData::Type::Fill: {
             vDebug << level << "{ Fill: name: " << obj->name()
                    << " , a:" << !obj->isStatic() << " }";
             break;
         }
-        case model::Object::Type::GFill: {
-            auto f = static_cast<model::GradientFill *>(obj);
+        case LOTData::Type::GFill: {
+            auto f = static_cast<LOTGFillData *>(obj);
             vDebug << level << "{ GFill: name: " << obj->name()
                    << " , a:" << !f->isStatic() << ", ty:" << f->mGradientType
                    << ", s:" << f->mStartPoint.value(0)
@@ -2480,22 +2316,22 @@ public:
         }
     }
 
-    std::string matteType(model::MatteType type)
+    std::string matteType(MatteType type)
     {
         switch (type) {
-        case model::MatteType::None:
+        case MatteType::None:
             return "Matte::None";
             break;
-        case model::MatteType::Alpha:
+        case MatteType::Alpha:
             return "Matte::Alpha";
             break;
-        case model::MatteType::AlphaInv:
+        case MatteType::AlphaInv:
             return "Matte::AlphaInv";
             break;
-        case model::MatteType::Luma:
+        case MatteType::Luma:
             return "Matte::Luma";
             break;
-        case model::MatteType::LumaInv:
+        case MatteType::LumaInv:
             return "Matte::LumaInv";
             break;
         default:
@@ -2503,25 +2339,25 @@ public:
             break;
         }
     }
-    std::string layerType(model::Layer::Type type)
+    std::string layerType(LayerType type)
     {
         switch (type) {
-        case model::Layer::Type::Precomp:
+        case LayerType::Precomp:
             return "Layer::Precomp";
             break;
-        case model::Layer::Type::Null:
+        case LayerType::Null:
             return "Layer::Null";
             break;
-        case model::Layer::Type::Shape:
+        case LayerType::Shape:
             return "Layer::Shape";
             break;
-        case model::Layer::Type::Solid:
+        case LayerType::Solid:
             return "Layer::Solid";
             break;
-        case model::Layer::Type::Image:
+        case LayerType::Image:
             return "Layer::Image";
             break;
-        case model::Layer::Type::Text:
+        case LayerType::Text:
             return "Layer::Text";
             break;
         default:
@@ -2533,97 +2369,33 @@ public:
 
 #endif
 
-static char* uncompressZip(const char * str, size_t length)
+LottieParser::~LottieParser() = default;
+LottieParser::LottieParser(
+    char *str, const char *dir_path,
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>
+        &colorReplacements, rlottie::FitzModifier fitzModifier)
+    : d(std::make_unique<LottieParserImpl>(str, dir_path, colorReplacements, fitzModifier))
 {
-    auto zip = zip_stream_open(str, length, 0, 'r');
-    if (!zip) {
-        vCritical << "Failed to unzip dotLottie: read fail!";
-        return nullptr;
-    }
-
-    // Read a representative animation
-    if (zip_entry_openbyindex(zip, 1)) {
-        vCritical << "Failed to unzip dotLottie: open by index fail!";
-        zip_stream_close(zip);
-        return nullptr;
-    }
-
-    char* buf = nullptr;
-    size_t bufSize;
-    zip_entry_read(zip, (void**)&buf, &bufSize);
-
-    zip_entry_close(zip);
-    zip_stream_close(zip);
-
-    if (buf == nullptr || bufSize == 0) {
-        vCritical << "Failed to unzip dotLottie: buffer is empty!";
-        return nullptr;
-    }
-
-    char* terminatedBuf = static_cast<char*>(realloc(buf, bufSize + 1));
-    if (!terminatedBuf) {
-        free(buf);
-        vCritical << "Failed to unzip dotLottie: failed to allocate!";
-        return nullptr;
-    }
-
-    terminatedBuf[bufSize] = '\0';
-    return terminatedBuf;
-}
-
-static bool checkDotLottie(const char * str)
-{
-    //check the .Lottie signature.
-    if (str[0] == 0x50 && str[1] == 0x4B && str[2] == 0x03 && str[3] == 0x04) return true;
-    else return false;
-}
-
-std::shared_ptr<model::Composition> parseImpl(char* input,
-                                              std::string dir_path,
-                                              model::ColorFilter filter)
-{
-    LottieParserImpl obj(input, std::move(dir_path), std::move(filter));
-
-    if (!obj.VerifyType()) {
+    if (d->VerifyType())
+        d->parseComposition();
+    else
         vWarning << "Input data is not Lottie format!";
-        return {};
-    }
+}
 
-    obj.parseComposition();
-    auto composition = obj.composition();
-    if (composition) {
-        composition->processRepeaterObjects();
-        composition->updateStats();
+std::shared_ptr<LOTModel> LottieParser::model()
+{
+    if (!d->composition()) return nullptr;
+
+    std::shared_ptr<LOTModel> model = std::make_shared<LOTModel>();
+    model->mRoot = d->composition();
+    model->mRoot->processRepeaterObjects();
 
 #ifdef LOTTIE_DUMP_TREE_SUPPORT
-        ObjectInspector inspector;
-        inspector.visit(composition.get(), "");
+    LOTDataInspector inspector;
+    inspector.visit(model->mRoot.get(), "");
 #endif
-    }
 
-    return composition;
-}
-
-std::shared_ptr<model::Composition> model::parse(char *             str,
-                                                 size_t             length,
-                                                 std::string        dir_path,
-                                                 model::ColorFilter filter)
-{
-    auto input = str;
-
-    auto dotLottie = checkDotLottie(str);
-    if (dotLottie) {
-        input = uncompressZip(str, length);
-        if (!input) {
-            vWarning << "Failed to decompress .lottie archive.";
-            return {};
-        }
-    }
-
-    auto result = parseImpl(input, std::move(dir_path), std::move(filter));
-
-    if (dotLottie) free(input);
-    return result;
+    return model;
 }
 
 RAPIDJSON_DIAG_POP

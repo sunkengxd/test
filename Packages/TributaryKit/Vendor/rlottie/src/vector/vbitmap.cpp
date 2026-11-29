@@ -1,23 +1,19 @@
 /*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301 USA
  */
 
 #include "vbitmap.h"
@@ -28,120 +24,113 @@
 
 V_BEGIN_NAMESPACE
 
-void VBitmap::Impl::reset(size_t width, size_t height, VBitmap::Format format)
-{
-    mRoData = nullptr;
-    mFormat = format;
-    mDepth = depth(format);
+struct VBitmap::Impl {
+    std::unique_ptr<uchar[]> mOwnData{nullptr};
+    uchar *         mRoData{nullptr};
+    uint            mWidth{0};
+    uint            mHeight{0};
+    uint            mStride{0};
+    uchar           mDepth{0};
+    VBitmap::Format mFormat{VBitmap::Format::Invalid};
 
-    constexpr uint64_t kMaxBitmapBytes = 128ull * 1024 * 1024;
-
-    uint64_t stride64 = 0, size64 = 0;
-    if (width > 0 && height > 0) {
-        stride64 = ((uint64_t(width) * mDepth + 31) >> 5) << 2; // bytes per scanline (must be multiple of 4)
-        size64 = stride64 * uint64_t(height);
-        if (size64 > kMaxBitmapBytes) size64 = 0;
-    }
-    if (size64 == 0) {
-        // Invalid or oversized request: fall back to an empty bitmap instead of an undersized allocation.
-        width = height = stride64 = 0;
+    explicit Impl(size_t width, size_t height, VBitmap::Format format)
+    {
+        reset(width, height, format);
     }
 
-    mWidth = uint32_t(width);
-    mHeight = uint32_t(height);
-    mStride = uint32_t(stride64);
-    mOwnData = size64 ? std::make_unique<uint8_t[]>(size64) : nullptr;
-}
+    explicit Impl(uchar *data, size_t w, size_t h, size_t bytesPerLine, VBitmap::Format format)
+        : mRoData(data), mWidth(uint(w)), mHeight(uint(h)), mStride(uint(bytesPerLine)),
+          mDepth(depth(format)), mFormat(format){}
 
-void VBitmap::Impl::reset(uint8_t *data, size_t width, size_t height,
-                          size_t bytesPerLine, VBitmap::Format format)
-{
-    mRoData = data;
-    mWidth = uint32_t(width);
-    mHeight = uint32_t(height);
-    mStride = uint32_t(bytesPerLine);
-    mFormat = format;
-    mDepth = depth(format);
-    mOwnData = nullptr;
-}
+    VRect   rect() const { return VRect(0, 0, mWidth, mHeight);}
+    VSize   size() const { return VSize(mWidth, mHeight); }
+    size_t  stride() const { return mStride; }
+    size_t  width() const { return mWidth; }
+    size_t  height() const { return mHeight; }
+    uchar * data() { return mRoData ? mRoData : mOwnData.get(); }
 
-uint8_t VBitmap::Impl::depth(VBitmap::Format format)
-{
-    uint8_t depth = 1;
-    switch (format) {
-    case VBitmap::Format::Alpha8:
-        depth = 8;
-        break;
-    case VBitmap::Format::ARGB32:
-    case VBitmap::Format::ARGB32_Premultiplied:
-        depth = 32;
-        break;
-    default:
-        break;
+    VBitmap::Format format() const { return mFormat; }
+
+    void reset(size_t width, size_t height, VBitmap::Format format)
+    {
+        mRoData = nullptr;
+        mWidth = uint(width);
+        mHeight = uint(height);
+        mFormat = format;
+
+        mDepth = depth(format);
+        mStride = ((mWidth * mDepth + 31) >> 5)
+                      << 2;  // bytes per scanline (must be multiple of 4)
+        mOwnData = std::make_unique<uchar[]>(mStride * mHeight);
     }
-    return depth;
-}
 
-void VBitmap::Impl::fill(uint32_t /*pixel*/)
-{
-    //@TODO
-}
+    static uchar depth(VBitmap::Format format)
+    {
+        uchar depth = 1;
+        switch (format) {
+        case VBitmap::Format::Alpha8:
+            depth = 8;
+            break;
+        case VBitmap::Format::ARGB32:
+        case VBitmap::Format::ARGB32_Premultiplied:
+            depth = 32;
+            break;
+        default:
+            break;
+        }
+        return depth;
+    }
+    void fill(uint /*pixel*/)
+    {
+        //@TODO
+    }
 
-void VBitmap::Impl::updateLuma()
-{
-    if (mFormat != VBitmap::Format::ARGB32_Premultiplied) return;
-    auto dataPtr = data();
-    for (uint32_t col = 0; col < mHeight; col++) {
-        uint32_t *pixel = (uint32_t *)(dataPtr + mStride * col);
-        for (uint32_t row = 0; row < mWidth; row++) {
-            int alpha = vAlpha(*pixel);
-            if (alpha == 0) {
+    void updateLuma()
+    {
+        if (mFormat != VBitmap::Format::ARGB32_Premultiplied) return;
+        auto dataPtr = data();
+        for (uint col = 0; col < mHeight; col++) {
+            uint *pixel = (uint *)(dataPtr + mStride * col);
+            for (uint row = 0; row < mWidth; row++) {
+                int alpha = vAlpha(*pixel);
+                if (alpha == 0) {
+                    pixel++;
+                    continue;
+                }
+
+                int red = vRed(*pixel);
+                int green = vGreen(*pixel);
+                int blue = vBlue(*pixel);
+
+                if (alpha != 255) {
+                    // un multiply
+                    red = (red * 255) / alpha;
+                    green = (green * 255) / alpha;
+                    blue = (blue * 255) / alpha;
+                }
+                int luminosity = int(0.299f * red + 0.587f * green + 0.114f * blue);
+                *pixel = luminosity << 24;
                 pixel++;
-                continue;
             }
-
-            int red = vRed(*pixel);
-            int green = vGreen(*pixel);
-            int blue = vBlue(*pixel);
-
-            if (alpha != 255) {
-                // un multiply
-                red = (red * 255) / alpha;
-                green = (green * 255) / alpha;
-                blue = (blue * 255) / alpha;
-            }
-            int luminosity = int(0.299f * red + 0.587f * green + 0.114f * blue);
-            *pixel = luminosity << 24;
-            pixel++;
         }
     }
-}
+};
 
 VBitmap::VBitmap(size_t width, size_t height, VBitmap::Format format)
 {
     if (width <= 0 || height <= 0 || format == Format::Invalid) return;
 
-    mImpl = rc_ptr<Impl>(width, height, format);
+    mImpl = std::make_shared<Impl>(width, height, format);
 }
 
-VBitmap::VBitmap(uint8_t *data, size_t width, size_t height,
-                 size_t bytesPerLine, VBitmap::Format format)
+VBitmap::VBitmap(uchar *data, size_t width, size_t height, size_t bytesPerLine,
+                 VBitmap::Format format)
 {
     if (!data || width <= 0 || height <= 0 || bytesPerLine <= 0 ||
         format == Format::Invalid)
         return;
 
-    mImpl = rc_ptr<Impl>(data, width, height, bytesPerLine, format);
-}
-
-void VBitmap::reset(uint8_t *data, size_t w, size_t h, size_t bytesPerLine,
-                    VBitmap::Format format)
-{
-    if (mImpl) {
-        mImpl->reset(data, w, h, bytesPerLine, format);
-    } else {
-        mImpl = rc_ptr<Impl>(data, w, h, bytesPerLine, format);
-    }
+    mImpl = std::make_shared<Impl>(data, width, height, bytesPerLine, format);
 }
 
 void VBitmap::reset(size_t w, size_t h, VBitmap::Format format)
@@ -153,7 +142,7 @@ void VBitmap::reset(size_t w, size_t h, VBitmap::Format format)
         }
         mImpl->reset(w, h, format);
     } else {
-        mImpl = rc_ptr<Impl>(w, h, format);
+        mImpl = std::make_shared<Impl>(w, h, format);
     }
 }
 
@@ -177,12 +166,12 @@ size_t VBitmap::depth() const
     return mImpl ? mImpl->mDepth : 0;
 }
 
-uint8_t *VBitmap::data()
+uchar *VBitmap::data()
 {
     return mImpl ? mImpl->data() : nullptr;
 }
 
-uint8_t *VBitmap::data() const
+uchar *VBitmap::data() const
 {
     return mImpl ? mImpl->data() : nullptr;
 }
@@ -199,7 +188,7 @@ VSize VBitmap::size() const
 
 bool VBitmap::valid() const
 {
-    return mImpl;
+    return (mImpl != nullptr);
 }
 
 VBitmap::Format VBitmap::format() const
@@ -207,7 +196,7 @@ VBitmap::Format VBitmap::format() const
     return mImpl ? mImpl->format() : VBitmap::Format::Invalid;
 }
 
-void VBitmap::fill(uint32_t pixel)
+void VBitmap::fill(uint pixel)
 {
     if (mImpl) mImpl->fill(pixel);
 }

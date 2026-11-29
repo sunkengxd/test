@@ -1,642 +1,523 @@
-/*
- * Copyright (c) 2020 Samsung Electronics Co., Ltd. All rights reserved.
-
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
-
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
-
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+/* 
+ * Copyright (c) 2018 Samsung Electronics Co., Ltd. All rights reserved.
+ * 
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ * 
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ * 
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #ifndef LOTTIEITEM_H
 #define LOTTIEITEM_H
 
-#include <memory>
-#include <sstream>
+#include<sstream>
+#include<memory>
 
-#include "lottiekeypath.h"
-#include "lottiefiltermodel.h"
-#include "rlottie.h"
-#include "rlottiecommon.h"
-#include "varenaalloc.h"
-#include "vdrawable.h"
-#include "vmatrix.h"
-#include "vpainter.h"
-#include "vpath.h"
-#include "vpathmesure.h"
-#include "vpoint.h"
+#include"lottieproxymodel.h"
+#include"vmatrix.h"
+#include"vpath.h"
+#include"vpoint.h"
+#include"vpathmesure.h"
+#include"rlottiecommon.h"
+#include"rlottie.h"
+#include"vpainter.h"
+#include"vdrawable.h"
+#include"lottiekeypath.h"
 
 V_USE_NAMESPACE
 
-namespace rlottie {
-
-namespace internal {
-
-template <class T>
-class VSpan {
-public:
-    using reference = T &;
-    using pointer = T *;
-    using const_pointer = T const *;
-    using const_reference = T const &;
-    using index_type = size_t;
-
-    using iterator = pointer;
-    using const_iterator = const_pointer;
-
-    VSpan() = default;
-    VSpan(pointer data, index_type size) : _data(data), _size(size) {}
-
-    constexpr pointer        data() const noexcept { return _data; }
-    constexpr index_type     size() const noexcept { return _size; }
-    constexpr bool           empty() const noexcept { return size() == 0; }
-    constexpr iterator       begin() const noexcept { return data(); }
-    constexpr iterator       end() const noexcept { return data() + size(); }
-    constexpr const_iterator cbegin() const noexcept { return data(); }
-    constexpr const_iterator cend() const noexcept { return data() + size(); }
-    constexpr reference      operator[](index_type idx) const
-    {
-        return *(data() + idx);
-    }
-
-private:
-    pointer    _data{nullptr};
-    index_type _size{0};
+enum class DirtyFlagBit : uchar
+{
+   None   = 0x00,
+   Matrix = 0x01,
+   Alpha  = 0x02,
+   All    = (Matrix | Alpha)
 };
 
-namespace renderer {
+class LOTLayerItem;
+class LOTMaskItem;
+class VDrawable;
 
-using DrawableList = VSpan<VDrawable *>;
-
-enum class DirtyFlagBit : uint8_t {
-    None = 0x00,
-    Matrix = 0x01,
-    Alpha = 0x02,
-    All = (Matrix | Alpha)
-};
-typedef vFlag<DirtyFlagBit> DirtyFlag;
-
-class SurfaceCache {
-public:
-    SurfaceCache() { mCache.reserve(10); }
-
-    VBitmap make_surface(
-        size_t width, size_t height,
-        VBitmap::Format format = VBitmap::Format::ARGB32_Premultiplied)
-    {
-        if (mCache.empty()) return {width, height, format};
-
-        auto surface = mCache.back();
-        surface.reset(width, height, format);
-
-        mCache.pop_back();
-        return surface;
-    }
-
-    void release_surface(VBitmap &surface) { mCache.push_back(surface); }
-
-    int mRenderDepth{0};
-
-private:
-    std::vector<VBitmap> mCache;
-};
-
-class Drawable final : public VDrawable {
+class LOTDrawable : public VDrawable
+{
 public:
     void sync();
-
 public:
-    std::unique_ptr<LOTNode> mCNode{nullptr};
+    std::unique_ptr<LOTNode>  mCNode{nullptr};
 
-    ~Drawable() noexcept
-    {
+    ~LOTDrawable() {
         if (mCNode && mCNode->mGradient.stopPtr)
-            free(mCNode->mGradient.stopPtr);
+          free(mCNode->mGradient.stopPtr);
     }
 };
 
-struct CApiData {
-    CApiData();
-    LOTLayerNode                mLayer;
-    std::vector<LOTMask>        mMasks;
-    std::vector<LOTLayerNode *> mLayers;
-    std::vector<LOTNode *>      mCNodeList;
+class LOTCompItem
+{
+public:
+   explicit LOTCompItem(LOTModel *model);
+   static std::unique_ptr<LOTLayerItem> createLayerItem(LOTLayerData *layerData);
+   bool update(int frameNo, const VSize &size, bool keepAspectRatio);
+   VSize size() const { return mViewSize;}
+   void buildRenderTree();
+   const LOTLayerNode * renderTree()const;
+   bool render(const rlottie::Surface &surface);
+   void setValue(const std::string &keypath, LOTVariant &value);
+private:
+   VMatrix                                     mScaleMatrix;
+   VSize                                       mViewSize;
+   LOTCompositionData                         *mCompData;
+   std::unique_ptr<LOTLayerItem>               mRootLayer;
+   bool                                        mKeepAspectRatio{true};
+   int                                         mCurFrameNo;
+   std::vector<LOTNode *>                      mRenderList;
+   std::vector<VDrawable *>                    mDrawableList;
 };
 
-class Clipper {
+class LOTLayerMaskItem;
+
+class LOTClipperItem
+{
 public:
-    explicit Clipper(VSize size) : mSize(size) {}
+    explicit LOTClipperItem(VSize size): mSize(size){}
     void update(const VMatrix &matrix);
-    void preprocess(const VRect &clip);
-    VRle rle(const VRle &mask);
-
+    VRle rle();
 public:
-    VSize       mSize;
-    VPath       mPath;
-    VRle        mMaskedRle;
-    VRasterizer mRasterizer;
-    bool        mRasterRequest{false};
+    VSize                    mSize;
+    VPath                    mPath;
+    VRasterizer              mRasterizer;
 };
 
-class Mask {
+typedef vFlag<DirtyFlagBit> DirtyFlag;
+
+class LOTLayerItem
+{
 public:
-    explicit Mask(model::Mask *data) : mData(data) {}
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag);
-    model::Mask::Mode maskMode() const { return mData->mMode; }
-    VRle              rle();
-    void              preprocess(const VRect &clip);
-    bool              inverted() const { return mData->mInv; }
+   virtual ~LOTLayerItem() = default;
+   LOTLayerItem& operator=(LOTLayerItem&&) noexcept = delete;
+   LOTLayerItem(LOTLayerData *layerData);
+   int id() const {return mLayerData->id();}
+   int parentId() const {return mLayerData->parentId();}
+   void setParentLayer(LOTLayerItem *parent){mParentLayer = parent;}
+   LOTLayerItem *resolvedParentLayer() const {return mParentLayer;}
+   void setComplexContent(bool value) { mComplexContent = value;}
+   bool complexContent() const {return mComplexContent;}
+   virtual void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha);
+   VMatrix matrix(int frameNo) const;
+   virtual void renderList(std::vector<VDrawable *> &){}
+   virtual void render(VPainter *painter, const VRle &mask, const VRle &matteRle);
+   bool hasMatte() { if (mLayerData->mMatteType == MatteType::None) return false; return true; }
+   MatteType matteType() const { return mLayerData->mMatteType;}
+   bool visible() const;
+   virtual void buildLayerNode();
+   LOTLayerNode * layerNode() const {return mLayerCNode.get();}
+   const std::string & name() const {return mLayerData->name();}
+   virtual bool resolveKeyPath(LOTKeyPath &keyPath, uint depth, LOTVariant &value);
+   VBitmap& bitmap() {return mRenderBuffer;}
+protected:
+   virtual void updateContent() = 0;
+   inline VMatrix combinedMatrix() const {return mCombinedMatrix;}
+   inline int frameNo() const {return mFrameNo;}
+   inline float combinedAlpha() const {return mCombinedAlpha;}
+   inline bool isStatic() const {return mLayerData->isStatic();}
+   float opacity(int frameNo) const {return mLayerData->opacity(frameNo);}
+   inline DirtyFlag flag() const {return mDirtyFlag;}
+protected:
+   std::vector<LOTMask>                        mMasksCNode;
+   std::unique_ptr<LOTLayerNode>               mLayerCNode;
+   std::vector<VDrawable *>                    mDrawableList;
+   std::unique_ptr<LOTLayerMaskItem>           mLayerMask;
+   LOTLayerData                               *mLayerData{nullptr};
+   LOTLayerItem                               *mParentLayer{nullptr};
+   VMatrix                                     mCombinedMatrix;
+   VBitmap                                     mRenderBuffer;
+   float                                       mCombinedAlpha{0.0};
+   int                                         mFrameNo{-1};
+   DirtyFlag                                   mDirtyFlag{DirtyFlagBit::All};
+   bool                                        mComplexContent{false};
+};
+
+class LOTCompLayerItem: public LOTLayerItem
+{
 public:
-    model::Mask *mData{nullptr};
-    VPath        mLocalPath;
-    VPath        mFinalPath;
-    VRasterizer  mRasterizer;
-    float        mCombinedAlpha{0};
-    bool         mRasterRequest{false};
+   explicit LOTCompLayerItem(LOTLayerData *layerData);
+   void renderList(std::vector<VDrawable *> &list)final;
+   void render(VPainter *painter, const VRle &mask, const VRle &matteRle) final;
+   void buildLayerNode() final;
+   bool resolveKeyPath(LOTKeyPath &keyPath, uint depth, LOTVariant &value) override;
+protected:
+   void updateContent() final;
+private:
+    void renderHelper(VPainter *painter, const VRle &mask, const VRle &matteRle);
+    void renderMatteLayer(VPainter *painter, const VRle &inheritMask, const VRle &matteRle,
+                          LOTLayerItem *layer, LOTLayerItem *src);
+private:
+   std::vector<LOTLayerNode *>                  mLayersCNode;
+   std::vector<std::unique_ptr<LOTLayerItem>>   mLayers;
+   std::unique_ptr<LOTClipperItem>              mClipper;
+};
+
+class LOTSolidLayerItem: public LOTLayerItem
+{
+public:
+   explicit LOTSolidLayerItem(LOTLayerData *layerData);
+   void buildLayerNode() final;
+protected:
+   void updateContent() final;
+   void renderList(std::vector<VDrawable *> &list) final;
+private:
+   std::vector<LOTNode *>       mCNodeList;
+   LOTDrawable                  mRenderNode;
+};
+
+class LOTContentItem;
+class LOTContentGroupItem;
+class LOTShapeLayerItem: public LOTLayerItem
+{
+public:
+   explicit LOTShapeLayerItem(LOTLayerData *layerData);
+   static std::unique_ptr<LOTContentItem> createContentItem(LOTData *contentData);
+   void renderList(std::vector<VDrawable *> &list)final;
+   void buildLayerNode() final;
+   bool resolveKeyPath(LOTKeyPath &keyPath, uint depth, LOTVariant &value) override;
+protected:
+   void updateContent() final;
+   std::vector<LOTNode *>               mCNodeList;
+   std::unique_ptr<LOTContentGroupItem> mRoot;
+};
+
+class LOTNullLayerItem: public LOTLayerItem
+{
+public:
+   explicit LOTNullLayerItem(LOTLayerData *layerData);
+protected:
+   void updateContent() final;
+};
+
+class LOTImageLayerItem: public LOTLayerItem
+{
+public:
+   explicit LOTImageLayerItem(LOTLayerData *layerData);
+   void buildLayerNode() final;
+protected:
+   void updateContent() final;
+   void renderList(std::vector<VDrawable *> &list) final;
+private:
+   std::vector<LOTNode *>       mCNodeList;
+   LOTDrawable                  mRenderNode;
+};
+
+class LOTMaskItem
+{
+public:
+    explicit LOTMaskItem(LOTMaskData *data): mData(data){}
+    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag);
+    LOTMaskData::Mode maskMode() const { return mData->mMode;}
+    VRle rle();
+public:
+    LOTMaskData             *mData;
+    float                    mCombinedAlpha{0};
+    VMatrix                  mCombinedMatrix;
+    VPath                    mLocalPath;
+    VPath                    mFinalPath;
+    VRasterizer              mRasterizer;
+    bool                     mRasterRequest{false};
 };
 
 /*
  * Handels mask property of a layer item
  */
-class LayerMask {
+class LOTLayerMaskItem
+{
 public:
-    explicit LayerMask(model::Layer *layerData);
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag);
-    bool isStatic() const { return mStatic; }
+    explicit LOTLayerMaskItem(LOTLayerData *layerData);
+    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag);
+    bool isStatic() const {return mStatic;}
     VRle maskRle(const VRect &clipRect);
-    void preprocess(const VRect &clip);
-
 public:
-    std::vector<Mask> mMasks;
-    VRle              mRle;
-    bool              mStatic{true};
-    bool              mDirty{true};
+    std::vector<LOTMaskItem>   mMasks;
+    VRle                       mRle;
+    bool                       mStatic{true};
+    bool                       mDirty{true};
 };
 
-class Layer;
+class LOTPathDataItem;
+class LOTPaintDataItem;
+class LOTTrimItem;
 
-class Composition {
+enum class ContentType
+{
+    Unknown,
+    Group,
+    Path,
+    Paint,
+    Trim
+};
+
+class LOTContentItem
+{
 public:
-    explicit Composition(std::shared_ptr<model::Composition> composition);
-    bool  update(int frameNo, const VSize &size, bool keepAspectRatio);
-    VSize size() const { return mViewSize; }
-    void  buildRenderTree();
-    const LOTLayerNode *renderTree() const;
-    bool                render(const rlottie::Surface &surface);
-    void                setValue(const std::string &keypath, LOTVariant &value);
-
+   virtual ~LOTContentItem() = default;
+   LOTContentItem& operator=(LOTContentItem&&) noexcept = delete;
+   LOTContentItem(ContentType type=ContentType::Unknown):mType(type) {}
+   virtual void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag) = 0;
+   virtual void renderList(std::vector<VDrawable *> &){}
+   void setParent(LOTContentItem *parent) {mParent = parent;}
+   LOTContentItem *parent() const {return mParent;}
+   virtual bool resolveKeyPath(LOTKeyPath &, uint, LOTVariant &) {return false;}
+   ContentType type() const {return mType;}
 private:
-    SurfaceCache                        mSurfaceCache;
-    VBitmap                             mSurface;
-    VMatrix                             mScaleMatrix;
-    VSize                               mViewSize;
-    std::shared_ptr<model::Composition> mModel;
-    Layer *                             mRootLayer{nullptr};
-    VArenaAlloc                         mAllocator{2048};
-    int                                 mCurFrameNo;
-    bool                                mKeepAspectRatio{true};
-    bool                                mHasDynamicValue{false};
+   ContentType     mType{ContentType::Unknown};
+   LOTContentItem *mParent{nullptr};
 };
 
-class Layer {
+class LOTContentGroupItem: public LOTContentItem
+{
 public:
-    virtual ~Layer() = default;
-    Layer &operator=(Layer &&) noexcept = delete;
-    Layer(model::Layer *layerData);
-    int          id() const { return mLayerData->id(); }
-    int          parentId() const { return mLayerData->parentId(); }
-    void         setParentLayer(Layer *parent) { mParentLayer = parent; }
-    void         setComplexContent(bool value) { mComplexContent = value; }
-    bool         complexContent() const { return mComplexContent; }
-    virtual void update(int frameNo, const VMatrix &parentMatrix,
-                        float parentAlpha);
-    VMatrix      matrix(int frameNo) const;
-    VMatrix      matrix(int frameNo, int depth) const;
-    void         preprocess(const VRect &clip);
-    virtual DrawableList renderList() { return {}; }
-    virtual void         render(VPainter *painter, const VRle &mask,
-                                const VRle &matteRle, SurfaceCache &cache);
-    bool                 hasMatte()
-    {
-        if (mLayerData->mMatteType == model::MatteType::None) return false;
-        return true;
-    }
-    model::MatteType matteType() const { return mLayerData->mMatteType; }
-    bool             visible() const;
-    virtual void     buildLayerNode();
-    LOTLayerNode &   clayer() { return mCApiData->mLayer; }
-    std::vector<LOTLayerNode *> &clayers() { return mCApiData->mLayers; }
-    std::vector<LOTMask> &       cmasks() { return mCApiData->mMasks; }
-    std::vector<LOTNode *> &     cnodes() { return mCApiData->mCNodeList; }
-    const char *                 name() const { return mLayerData->name(); }
-    virtual bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                LOTVariant &value);
-
+   explicit LOTContentGroupItem(LOTGroupData *data=nullptr);
+   void addChildren(LOTGroupData *data);
+   void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag) override;
+   void applyTrim();
+   void processTrimItems(std::vector<LOTPathDataItem *> &list);
+   void processPaintItems(std::vector<LOTPathDataItem *> &list);
+   void renderList(std::vector<VDrawable *> &list) override;
+   const VMatrix & matrix() const { return mMatrix;}
+   const std::string & name() const
+   {
+       static const std::string TAG = "__";
+       return mData ? mData->name() : TAG;
+   }
+   bool resolveKeyPath(LOTKeyPath &keyPath, uint depth, LOTVariant &value) override;
 protected:
-    virtual void   preprocessStage(const VRect &clip) = 0;
-    virtual void   updateContent() = 0;
-    inline VMatrix combinedMatrix() const { return mCombinedMatrix; }
-    inline int     frameNo() const { return mFrameNo; }
-    inline float   combinedAlpha() const { return mCombinedAlpha; }
-    inline bool    isStatic() const { return mLayerData->isStatic(); }
-    float opacity(int frameNo) const { return mLayerData->opacity(frameNo); }
-    inline DirtyFlag flag() const { return mDirtyFlag; }
-    bool             skipRendering() const
-    {
-        return (!visible() || vIsZero(combinedAlpha()));
-    }
-
-protected:
-    std::unique_ptr<LayerMask> mLayerMask;
-    model::Layer *             mLayerData{nullptr};
-    Layer *                    mParentLayer{nullptr};
-    VMatrix                    mCombinedMatrix;
-    float                      mCombinedAlpha{0.0};
-    int                        mFrameNo{-1};
-    DirtyFlag                  mDirtyFlag{DirtyFlagBit::All};
-    bool                       mComplexContent{false};
-    std::unique_ptr<CApiData>  mCApiData;
+   LOTGroupData                                  *mData{nullptr};
+   std::vector<std::unique_ptr<LOTContentItem>>   mContents;
+   VMatrix                                        mMatrix;
 };
 
-class CompLayer final : public Layer {
+class LOTPathDataItem : public LOTContentItem
+{
 public:
-    CompLayer(model::Layer *layerData, VArenaAlloc *allocator, int depth,
-              size_t &nodeBudget, size_t &contentBudget);
-
-    void render(VPainter *painter, const VRle &mask, const VRle &matteRle,
-                SurfaceCache &cache) final;
-    void buildLayerNode() final;
-    bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                        LOTVariant &value) override;
-
+   LOTPathDataItem(bool staticPath): LOTContentItem(ContentType::Path), mStaticPath(staticPath){}
+   void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag) final;
+   bool dirty() const {return mPathChanged;}
+   const VPath &localPath() const {return mTemp;}
+   const VPath &finalPath();
+   void updatePath(const VPath &path) {mTemp = path; mPathChanged = true; mNeedUpdate = true;}
+   bool staticPath() const { return mStaticPath; }
 protected:
-    void preprocessStage(const VRect &clip) final;
-    void updateContent() final;
-
+   virtual void updatePath(VPath& path, int frameNo) = 0;
+   virtual bool hasChanged(int prevFrame, int curFrame) = 0;
 private:
-    void renderHelper(VPainter *painter, const VRle &mask, const VRle &matteRle,
-                      SurfaceCache &cache);
-    void renderMatteLayer(VPainter *painter, const VRle &inheritMask,
-                          const VRle &matteRle, Layer *layer, Layer *src,
-                          SurfaceCache &cache);
-
-private:
-    std::vector<Layer *>     mLayers;
-    std::unique_ptr<Clipper> mClipper;
+   bool hasChanged(int frameNo) {
+       int prevFrame = mFrameNo;
+       mFrameNo = frameNo;
+       if (prevFrame == -1) return true;
+       if (mStaticPath ||
+           (prevFrame == frameNo)) return false;
+       return hasChanged(prevFrame, frameNo);
+   }
+   VPath                                   mLocalPath;
+   VPath                                   mTemp;
+   VPath                                   mFinalPath;
+   int                                     mFrameNo{-1};
+   bool                                    mPathChanged{true};
+   bool                                    mNeedUpdate{true};
+   bool                                    mStaticPath;
 };
 
-class SolidLayer final : public Layer {
+class LOTRectItem: public LOTPathDataItem
+{
 public:
-    explicit SolidLayer(model::Layer *layerData);
-    void         buildLayerNode() final;
-    DrawableList renderList() final;
-
+   explicit LOTRectItem(LOTRectData *data);
 protected:
-    void preprocessStage(const VRect &clip) final;
-    void updateContent() final;
+   void updatePath(VPath& path, int frameNo) final;
+   LOTRectData           *mData;
 
-private:
-    Drawable   mRenderNode;
-    VPath      mPath;
-    VDrawable *mDrawableList{nullptr};  // to work with the Span api
+   bool hasChanged(int prevFrame, int curFrame) final {
+       return (mData->mPos.changed(prevFrame, curFrame) ||
+               mData->mSize.changed(prevFrame, curFrame) ||
+               mData->mRound.changed(prevFrame, curFrame)) ? true : false;
+   }
 };
 
-class Group;
-
-class ShapeLayer final : public Layer {
+class LOTEllipseItem: public LOTPathDataItem
+{
 public:
-    explicit ShapeLayer(model::Layer *layerData, VArenaAlloc *allocator,
-                        size_t &contentBudget);
-    DrawableList renderList() final;
-    void         buildLayerNode() final;
-    bool         resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                                LOTVariant &value) override;
-    void         render(VPainter *painter, const VRle &mask, const VRle &matteRle,
-                        SurfaceCache &cache) final;
+   explicit LOTEllipseItem(LOTEllipseData *data);
+private:
+   void updatePath(VPath& path, int frameNo) final;
+   LOTEllipseData           *mData;
+   bool hasChanged(int prevFrame, int curFrame) final {
+       return (mData->mPos.changed(prevFrame, curFrame) ||
+               mData->mSize.changed(prevFrame, curFrame)) ? true : false;
+   }
+};
 
+class LOTShapeItem: public LOTPathDataItem
+{
+public:
+   explicit LOTShapeItem(LOTShapeData *data);
+private:
+   void updatePath(VPath& path, int frameNo) final;
+   LOTShapeData             *mData;
+   bool hasChanged(int prevFrame, int curFrame) final {
+       return mData->mShape.changed(prevFrame, curFrame);
+   }
+};
+
+class LOTPolystarItem: public LOTPathDataItem
+{
+public:
+   explicit LOTPolystarItem(LOTPolystarData *data);
+private:
+   void updatePath(VPath& path, int frameNo) final;
+   LOTPolystarData             *mData;
+
+   bool hasChanged(int prevFrame, int curFrame) final {
+       return (mData->mPos.changed(prevFrame, curFrame) ||
+               mData->mPointCount.changed(prevFrame, curFrame) ||
+               mData->mInnerRadius.changed(prevFrame, curFrame) ||
+               mData->mOuterRadius.changed(prevFrame, curFrame) ||
+               mData->mInnerRoundness.changed(prevFrame, curFrame) ||
+               mData->mOuterRoundness.changed(prevFrame, curFrame) ||
+               mData->mRotation.changed(prevFrame, curFrame)) ? true : false;
+   }
+};
+
+
+
+class LOTPaintDataItem : public LOTContentItem
+{
+public:
+   LOTPaintDataItem(bool staticContent);
+   void addPathItems(std::vector<LOTPathDataItem *> &list, size_t startOffset);
+   void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag) override;
+   void renderList(std::vector<VDrawable *> &list) final;
 protected:
-    void                     preprocessStage(const VRect &clip) final;
-    void                     updateContent() final;
-    std::vector<VDrawable *> mDrawableList;
-    Group *                  mRoot{nullptr};
-};
-
-class NullLayer final : public Layer {
-public:
-    explicit NullLayer(model::Layer *layerData);
-
+   virtual void updateContent(int frameNo) = 0;
+   virtual void updateRenderNode();
+   inline float parentAlpha() const {return mParentAlpha;}
 protected:
-    void preprocessStage(const VRect &) final {}
-    void updateContent() final;
+   std::vector<LOTPathDataItem *>   mPathItems;
+   LOTDrawable                      mDrawable;
+   VPath                            mPath;
+   float                            mParentAlpha{1.0f};
+   int                              mFrameNo{-1};
+   DirtyFlag                        mFlag;
+   bool                             mStaticContent;
+   bool                             mRenderNodeUpdate{true};
 };
 
-class ImageLayer final : public Layer {
+class LOTFillItem : public LOTPaintDataItem
+{
 public:
-    explicit ImageLayer(model::Layer *layerData);
-    void         buildLayerNode() final;
-    DrawableList renderList() final;
-
+   explicit LOTFillItem(LOTFillData *data);
 protected:
-    void preprocessStage(const VRect &clip) final;
-    void updateContent() final;
-
+   void updateContent(int frameNo) final;
+   void updateRenderNode() final;
+   bool resolveKeyPath(LOTKeyPath &keyPath, uint depth, LOTVariant &value) final;
 private:
-    Drawable   mRenderNode;
-    VTexture   mTexture;
-    VPath      mPath;
-    VDrawable *mDrawableList{nullptr};  // to work with the Span api
+   LOTProxyModel<LOTFillData> mModel;
+   VColor                     mColor;
 };
 
-class Object {
+class LOTGFillItem : public LOTPaintDataItem
+{
 public:
-    enum class Type : uint8_t { Unknown, Group, Shape, Paint, Trim };
-    virtual ~Object() = default;
-    Object &     operator=(Object &&) noexcept = delete;
-    virtual void update(int frameNo, const VMatrix &parentMatrix,
-                        float parentAlpha, const DirtyFlag &flag) = 0;
-    virtual void renderList(std::vector<VDrawable *> &) {}
-    virtual bool resolveKeyPath(LOTKeyPath &, uint32_t, LOTVariant &)
-    {
-        return false;
-    }
-    virtual Object::Type type() const { return Object::Type::Unknown; }
-};
-
-class Shape;
-class Group : public Object {
-public:
-    Group() = default;
-    explicit Group(model::Group *data, VArenaAlloc *allocator,
-                   size_t &contentBudget);
-    void addChildren(model::Group *data, VArenaAlloc *allocator,
-                     size_t &contentBudget);
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag) override;
-    void applyTrim();
-    void processTrimItems(std::vector<Shape *> &list);
-    void processPaintItems(std::vector<Shape *> &list);
-    void renderList(std::vector<VDrawable *> &list) override;
-    Object::Type   type() const final { return Object::Type::Group; }
-    const VMatrix &matrix() const { return mMatrix; }
-    const char *   name() const
-    {
-        static const char *TAG = "__";
-        return mModel.hasModel() ? mModel.name() : TAG;
-    }
-    bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                        LOTVariant &value) override;
-
+   explicit LOTGFillItem(LOTGFillData *data);
 protected:
-    std::vector<Object *> mContents;
-    VMatrix               mMatrix;
-
+   void updateContent(int frameNo) final;
+   void updateRenderNode() final;
 private:
-    model::Filter<model::Group> mModel;
+   LOTGFillData                 *mData;
+   std::unique_ptr<VGradient>    mGradient;
+   float                         mAlpha{1.0};
+   FillRule                      mFillRule{FillRule::Winding};
 };
 
-class Shape : public Object {
+class LOTStrokeItem : public LOTPaintDataItem
+{
 public:
-    Shape(bool staticPath) : mStaticPath(staticPath) {}
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag) final;
-    Object::Type type() const final { return Object::Type::Shape; }
-    bool         dirty() const { return mDirtyPath; }
-    const VPath &localPath() const { return mTemp; }
-    void         finalPath(VPath &result);
-    void         updatePath(const VPath &path)
-    {
-        mTemp = path;
-        mDirtyPath = true;
-    }
-    bool   staticPath() const { return mStaticPath; }
-    void   setParent(Group *parent) { mParent = parent; }
-    Group *parent() const { return mParent; }
-
+   explicit LOTStrokeItem(LOTStrokeData *data);
 protected:
-    virtual void updatePath(VPath &path, int frameNo) = 0;
-    virtual bool hasChanged(int prevFrame, int curFrame) = 0;
-
+   void updateContent(int frameNo) final;
+   void updateRenderNode() final;
+   bool resolveKeyPath(LOTKeyPath &keyPath, uint depth, LOTVariant &value) final;
 private:
-    bool hasChanged(int frameNo)
-    {
-        int prevFrame = mFrameNo;
-        mFrameNo = frameNo;
-        if (prevFrame == -1) return true;
-        if (mStaticPath || (prevFrame == frameNo)) return false;
-        return hasChanged(prevFrame, frameNo);
-    }
-    Group *mParent{nullptr};
-    VPath  mLocalPath;
-    VPath  mTemp;
-    int    mFrameNo{-1};
-    bool   mDirtyPath{true};
-    bool   mStaticPath;
+   LOTProxyModel<LOTStrokeData> mModel;
+   VColor                       mColor;
+   float                        mWidth{0};
+   std::vector<float>           mDashInfo;
 };
 
-class Rect final : public Shape {
+class LOTGStrokeItem : public LOTPaintDataItem
+{
 public:
-    explicit Rect(model::Rect *data);
-
+   explicit LOTGStrokeItem(LOTGStrokeData *data);
 protected:
-    void         updatePath(VPath &path, int frameNo) final;
-    model::Rect *mData{nullptr};
-
-    bool hasChanged(int prevFrame, int curFrame) final
-    {
-        return (mData->mPos.changed(prevFrame, curFrame) ||
-                mData->mSize.changed(prevFrame, curFrame) ||
-                mData->roundnessChanged(prevFrame, curFrame));
-    }
-};
-
-class Ellipse final : public Shape {
-public:
-    explicit Ellipse(model::Ellipse *data);
-
+   void updateContent(int frameNo) final;
+   void updateRenderNode() final;
 private:
-    void            updatePath(VPath &path, int frameNo) final;
-    model::Ellipse *mData{nullptr};
-    bool            hasChanged(int prevFrame, int curFrame) final
-    {
-        return (mData->mPos.changed(prevFrame, curFrame) ||
-                mData->mSize.changed(prevFrame, curFrame));
-    }
+   LOTGStrokeData               *mData;
+   std::unique_ptr<VGradient>    mGradient;
+   CapStyle                      mCap{CapStyle::Flat};
+   JoinStyle                     mJoin{JoinStyle::Miter};
+   float                         mMiterLimit{0};
+   VColor                        mColor;
+   float                         mAlpha{1.0};
+   float                         mWidth{0};
+   std::vector<float>            mDashInfo;
 };
 
-class Path final : public Shape {
+
+// Trim Item
+
+class LOTTrimItem : public LOTContentItem
+{
 public:
-    explicit Path(model::Path *data);
-
+   LOTTrimItem(LOTTrimData *data);
+   void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag) final;
+   void update();
+   void addPathItems(std::vector<LOTPathDataItem *> &list, size_t startOffset);
 private:
-    void         updatePath(VPath &path, int frameNo) final;
-    model::Path *mData{nullptr};
-    bool         hasChanged(int prevFrame, int curFrame) final
-    {
-        return mData->mShape.changed(prevFrame, curFrame);
-    }
+   bool pathDirty() const {
+       for (auto &i : mPathItems) {
+           if (i->dirty())
+               return true;
+       }
+       return false;
+   }
+   struct Cache {
+        int                     mFrameNo{-1};
+        LOTTrimData::Segment    mSegment{};
+   };
+   Cache                            mCache;
+   std::vector<LOTPathDataItem *>   mPathItems;
+   LOTTrimData                     *mData;
+   bool                             mDirty{true};
 };
 
-class Polystar final : public Shape {
+class LOTRepeaterItem : public LOTContentGroupItem
+{
 public:
-    explicit Polystar(model::Polystar *data);
-
+   explicit LOTRepeaterItem(LOTRepeaterData *data);
+   void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha, const DirtyFlag &flag) final;
+   void renderList(std::vector<VDrawable *> &list) final;
 private:
-    void             updatePath(VPath &path, int frameNo) final;
-    model::Polystar *mData{nullptr};
-
-    bool hasChanged(int prevFrame, int curFrame) final
-    {
-        return (mData->mPos.changed(prevFrame, curFrame) ||
-                mData->mPointCount.changed(prevFrame, curFrame) ||
-                mData->mInnerRadius.changed(prevFrame, curFrame) ||
-                mData->mOuterRadius.changed(prevFrame, curFrame) ||
-                mData->mInnerRoundness.changed(prevFrame, curFrame) ||
-                mData->mOuterRoundness.changed(prevFrame, curFrame) ||
-                mData->mRotation.changed(prevFrame, curFrame));
-    }
+   LOTRepeaterData             *mRepeaterData;
+   bool                         mHidden{false};
+   int                          mCopies{0};
 };
 
-class Paint : public Object {
-public:
-    Paint(bool staticContent);
-    void addPathItems(std::vector<Shape *> &list, size_t startOffset);
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag) override;
-    void renderList(std::vector<VDrawable *> &list) final;
-    Object::Type type() const final { return Object::Type::Paint; }
 
-protected:
-    virtual bool updateContent(int frameNo, const VMatrix &matrix,
-                               float alpha) = 0;
+#endif // LOTTIEITEM_H
 
-private:
-    void updateRenderNode();
 
-protected:
-    std::vector<Shape *> mPathItems;
-    Drawable             mDrawable;
-    VPath                mPath;
-    DirtyFlag            mFlag;
-    bool                 mStaticContent;
-    bool                 mRenderNodeUpdate{true};
-    bool                 mContentToRender{true};
-};
-
-class Fill final : public Paint {
-public:
-    explicit Fill(model::Fill *data);
-
-protected:
-    bool updateContent(int frameNo, const VMatrix &matrix, float alpha) final;
-    bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                        LOTVariant &value) final;
-
-private:
-    model::Filter<model::Fill> mModel;
-};
-
-class GradientFill final : public Paint {
-public:
-    explicit GradientFill(model::GradientFill *data);
-
-protected:
-    bool updateContent(int frameNo, const VMatrix &matrix, float alpha) final;
-
-private:
-    model::GradientFill *      mData{nullptr};
-    std::unique_ptr<VGradient> mGradient;
-};
-
-class Stroke : public Paint {
-public:
-    explicit Stroke(model::Stroke *data);
-
-protected:
-    bool updateContent(int frameNo, const VMatrix &matrix, float alpha) final;
-    bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                        LOTVariant &value) final;
-
-private:
-    model::Filter<model::Stroke> mModel;
-};
-
-class GradientStroke final : public Paint {
-public:
-    explicit GradientStroke(model::GradientStroke *data);
-
-protected:
-    bool updateContent(int frameNo, const VMatrix &matrix, float alpha) final;
-
-private:
-    model::GradientStroke *    mData{nullptr};
-    std::unique_ptr<VGradient> mGradient;
-};
-
-class Trim final : public Object {
-public:
-    explicit Trim(model::Trim *data) : mData(data), mModel(data) {}
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag) final;
-    Object::Type type() const final { return Object::Type::Trim; }
-    void         update();
-    void         addPathItems(std::vector<Shape *> &list, size_t startOffset);
-
-protected:
-    bool resolveKeyPath(LOTKeyPath &keyPath, uint32_t depth,
-                        LOTVariant &value) final;
-private:
-    bool pathDirty() const
-    {
-        for (auto &i : mPathItems) {
-            if (i->dirty()) return true;
-        }
-        return false;
-    }
-    struct Cache {
-        int                  mFrameNo{-1};
-        model::Trim::Segment mSegment{};
-    };
-    Cache                mCache;
-    std::vector<Shape *> mPathItems;
-    model::Trim *        mData{nullptr};
-    VPathMesure          mPathMesure;
-    bool                 mDirty{true};
-
-    model::Filter<model::Trim> mModel;
-};
-
-class Repeater final : public Group {
-public:
-    explicit Repeater(model::Repeater *data, VArenaAlloc *allocator,
-                      size_t &contentBudget);
-    void update(int frameNo, const VMatrix &parentMatrix, float parentAlpha,
-                const DirtyFlag &flag) final;
-    void renderList(std::vector<VDrawable *> &list) final;
-
-private:
-    model::Repeater *mRepeaterData{nullptr};
-    bool             mHidden{false};
-    int              mCopies{0};
-};
-
-}  // namespace renderer
-
-}  // namespace internal
-
-}  // namespace rlottie
-
-#endif  // LOTTIEITEM_H

@@ -77,6 +77,9 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         super.viewDidLoad()
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
+        // SwiftUI content that changes size on its own ("Show more", a reaction row wrapping)
+        // re-measures its cell.
+        collectionView.selfSizingInvalidation = .enabledIncludingConstraints
         collectionView.delegate = self
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(collectionView)
@@ -96,7 +99,7 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
         }, for: .valueChanged)
         collectionView.refreshControl = refresh
 
-        let registration = UICollectionView.CellRegistration<UICollectionViewCell, FeedItem> { [weak self] cell, _, item in
+        let registration = UICollectionView.CellRegistration<FeedCell, FeedItem> { [weak self] cell, _, item in
             guard let self else { return }
             cell.backgroundConfiguration = .clear()
             cell.contentConfiguration = UIHostingConfiguration { self.rowView(for: item) }
@@ -260,6 +263,21 @@ final class FeedCollectionController: UIViewController, UICollectionViewDelegate
             height += CGFloat(post.attachments.count) * 76
             return height
         }
+    }
+}
+
+/// Measures its hosted SwiftUI content at the width the layout gives it. UIKit only self-sizes cells
+/// on its own for layouts it knows estimate sizes, so with a custom layout the cell does it here.
+final class FeedCell: UICollectionViewCell {
+    override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+        let fitting = contentView.systemLayoutSizeFitting(
+            CGSize(width: layoutAttributes.size.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        attributes.size.height = max(1, ceil(fitting.height))
+        return attributes
     }
 }
 
