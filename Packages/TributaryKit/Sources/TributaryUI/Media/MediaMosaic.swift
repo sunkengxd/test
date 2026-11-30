@@ -5,15 +5,13 @@ import TributaryModel
 /// A post's photos and videos, laid out as a justified album.
 public struct MediaMosaic: View {
     private let media: [VisualMedia]
-    private let namespace: Namespace.ID?
     private let maxRowHeight: CGFloat
     private let onOpen: (Int) -> Void
 
     @State private var revealedSpoilers: Set<Int64> = []
 
-    public init(_ media: [VisualMedia], namespace: Namespace.ID? = nil, maxRowHeight: CGFloat = 520, onOpen: @escaping (Int) -> Void) {
+    public init(_ media: [VisualMedia], maxRowHeight: CGFloat = 520, onOpen: @escaping (Int) -> Void) {
         self.media = media
-        self.namespace = namespace
         self.maxRowHeight = maxRowHeight
         self.onOpen = onOpen
     }
@@ -23,8 +21,11 @@ public struct MediaMosaic: View {
             ForEach(Array(media.enumerated()), id: \.element.id) { index, item in
                 let hidden = item.hasSpoiler && !revealedSpoilers.contains(item.id)
                 if case .video(let file, let duration, _) = item.kind, !hidden {
-                    // Videos play in place; their own controls handle taps.
-                    VideoTile(item: item, file: file, duration: duration, mimeType: "video/mp4", hidesContent: false)
+                    // Videos play in place; their chrome's full-screen button opens the viewer.
+                    VideoTile(item: item, file: file, duration: duration, mimeType: "video/mp4", hidesContent: false) {
+                        onOpen(index)
+                    }
+                    .mediaTransitionSource(id: item.id)
                 } else {
                     Button {
                         if hidden {
@@ -36,28 +37,10 @@ public struct MediaMosaic: View {
                         MediaTile(item: item, hidesContent: hidden)
                     }
                     .buttonStyle(PressableStyle(scale: 0.98))
-                    .modifier(ZoomSource(id: item.id, namespace: namespace))
+                    .mediaTransitionSource(id: item.id)
                 }
             }
         }
-    }
-}
-
-/// Registers a tile as the source of the viewer's zoom transition (iOS only).
-private struct ZoomSource: ViewModifier {
-    let id: Int64
-    let namespace: Namespace.ID?
-
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        if let namespace {
-            content.matchedTransitionSource(id: id, in: namespace)
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
     }
 }
 

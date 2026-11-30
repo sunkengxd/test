@@ -54,15 +54,13 @@ public struct PostCard: View {
     private let post: Post
     private let style: Style
     private let isSelected: Bool
-    private let mediaNamespace: Namespace.ID?
     private let actions: PostActions
 
 
-    public init(post: Post, style: Style = .feed, isSelected: Bool = false, mediaNamespace: Namespace.ID? = nil, actions: PostActions) {
+    public init(post: Post, style: Style = .feed, isSelected: Bool = false, actions: PostActions) {
         self.post = post
         self.style = style
         self.isSelected = isSelected
-        self.mediaNamespace = mediaNamespace
         self.actions = actions
     }
 
@@ -126,6 +124,13 @@ public struct PostCard: View {
 
             Spacer(minLength: 0)
 
+            #if os(iOS)
+            // A SwiftUI Menu inside a feed cell makes UIKit add its menu-morph anchor view to the
+            // hosting controller's view (a broken hierarchy, logged on every cell); a UIKit button
+            // inside the SwiftUI content keeps it in its own view.
+            MoreMenuButton(sections: menuSections)
+                .frame(width: 32, height: 32)
+            #else
             Menu { menuItems } label: {
                 Image(systemName: "ellipsis")
                     .font(.body.weight(.semibold))
@@ -137,6 +142,7 @@ public struct PostCard: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .accessibilityLabel("More")
+            #endif
         }
     }
 
@@ -175,7 +181,7 @@ public struct PostCard: View {
             if post.textAboveMedia || post.media.isEmpty { textBlock }
 
             if !post.media.isEmpty {
-                MediaMosaic(post.media, namespace: mediaNamespace, maxRowHeight: style == .feed ? 520 : 280, onOpen: actions.openMedia)
+                MediaMosaic(post.media, maxRowHeight: style == .feed ? 520 : 280, onOpen: actions.openMedia)
                     .clipShape(.rect(cornerRadius: Metrics.mediaCornerRadius, style: .continuous))
                     .padding(.horizontal, 6)
             }
@@ -227,6 +233,23 @@ public struct PostCard: View {
                     .accessibilityLabel("\(post.interactions.viewCount) views")
             }
         }
+    }
+
+    /// The same items as `menuItems`, for the UIKit menu button.
+    private var menuSections: [[MoreMenuButton.Item]] {
+        var main: [MoreMenuButton.Item] = []
+        if hasText {
+            let text = post.text.string
+            main.append(.init(title: String(localized: "Copy Text"), systemImage: "doc.on.doc") { Clipboard.copy(text) })
+        }
+        main.append(.init(title: String(localized: "Copy Link"), systemImage: "link", action: actions.copyLink))
+        main.append(.init(title: String(localized: "Open in Telegram"), systemImage: "paperplane", action: actions.openInTelegram))
+        var sections = [main]
+        if style == .feed, post.interactions.replies != nil {
+            sections.append([.init(title: String(localized: "Comments"), systemImage: "bubble.left.and.bubble.right",
+                                   action: actions.openComments)])
+        }
+        return sections
     }
 
     @ViewBuilder private var menuItems: some View {
@@ -294,3 +317,43 @@ public enum Clipboard {
         #endif
     }
 }
+
+#if os(iOS)
+/// The post's "…" button as a UIKit button with a menu (see the header for why).
+private struct MoreMenuButton: UIViewRepresentable {
+    struct Item {
+        let title: String
+        let systemImage: String
+        let action: () -> Void
+    }
+
+    let sections: [[Item]]
+
+    func makeUIView(context: Context) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(
+            systemName: "ellipsis",
+            withConfiguration: UIImage.SymbolConfiguration(textStyle: .body).applying(UIImage.SymbolConfiguration(weight: .semibold))
+        )
+        configuration.baseForegroundColor = .secondaryLabel
+        configuration.contentInsets = .zero
+        let button = UIButton(configuration: configuration)
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = String(localized: "More")
+        button.menu = menu()
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        button.menu = menu()
+    }
+
+    private func menu() -> UIMenu {
+        UIMenu(children: sections.map { section in
+            UIMenu(options: .displayInline, children: section.map { item in
+                UIAction(title: item.title, image: UIImage(systemName: item.systemImage)) { _ in item.action() }
+            })
+        })
+    }
+}
+#endif

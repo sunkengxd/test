@@ -4,18 +4,22 @@ import TributaryDesignSystem
 import TributaryModel
 
 /// A video inside a post. The feed's active video previews in place (muted or not, following the
-/// shared mute switch); tapping plays it with controls. The still stays up until the player has
-/// a frame on screen, so starting playback never flashes black.
+/// shared mute switch); tapping plays it with the video chrome, whose full-screen button hands the
+/// same player to the viewer. The still stays up until the player has a frame on screen, so
+/// starting playback never flashes black.
 struct VideoTile: View {
     let item: VisualMedia
     let file: FileRef
     let duration: Int
     let mimeType: String
     let hidesContent: Bool
+    /// Opens the viewer on this video (after handing it the controller).
+    let onFullScreen: () -> Void
 
     @Environment(\.mediaLoader) private var loader
     @Environment(\.playbackPolicy) private var policy
     @State private var controller = InlineVideoController()
+    @State private var chromeVisible = true
 
     private var focusID: ObjectIdentifier { ObjectIdentifier(controller) }
 
@@ -28,16 +32,14 @@ struct VideoTile: View {
                     .opacity(controller.isReadyForDisplay ? 1 : 0)
             }
 
-            #if os(iOS)
             if controller.mode == .playing, !hidesContent {
-                InlineVideoControls(controller: controller)
-                    .transition(.opacity)
+                VideoChrome(controller: controller, placement: .inline, isVisible: $chromeVisible) {
+                    VideoHandoff.shared.offer(controller, for: item.id)
+                    controller.isInViewer = true
+                    onFullScreen()
+                }
+                .transition(.opacity)
             }
-            #else
-            if controller.mode == .playing && !controller.isReadyForDisplay {
-                ProgressView().tint(.white)
-            }
-            #endif
 
             if controller.mode != .playing && !hidesContent {
                 Color.clear
@@ -61,6 +63,7 @@ struct VideoTile: View {
         }
         .animation(.snappyBounce, value: controller.mode)
         .onFeedVisibilityChange(threshold: 0.6) { visible in
+            controller.isTileVisible = visible
             if visible {
                 InlineVideoFocus.shared.becameVisible(focusID, activate: activate, deactivate: controller.leftScreen)
             } else {
@@ -96,10 +99,8 @@ struct VideoTile: View {
         InlinePlayerSurface(player: player, fills: true, external: controller.external, onReadyForDisplay: onReady)
             .allowsHitTesting(false)
         #else
-        PlayerSurface(player: player, showsControls: controller.mode == .playing, fills: true,
-                      onReadyForDisplay: onReady,
-                      onExternalPresentation: { controller.setPresentedExternally($0) })
-            .allowsHitTesting(controller.mode == .playing)
+        PlayerSurface(player: player, fills: true, onReadyForDisplay: onReady)
+            .allowsHitTesting(false)
         #endif
     }
 
@@ -110,6 +111,7 @@ struct VideoTile: View {
 
     private func play() {
         InlineVideoFocus.shared.take(focusID)
+        chromeVisible = true
         controller.play(file: file, mimeType: mimeType, loader: loader)
         // Watching with sound is the reader's choice for the next videos too.
         policy?.videosMuted = false

@@ -32,6 +32,13 @@ final class InlineVideoController {
     private(set) var duration: Double = 0
     private(set) var didReachEnd = false
     private(set) var isMuted = true
+    /// Playback speed, kept across pauses.
+    private(set) var rate: Float = 1
+    /// Handed to the full-screen viewer: the feed tile's own lifecycle (scrolling away,
+    /// disappearing under the viewer) leaves it alone until the viewer gives it back.
+    @ObservationIgnored var isInViewer = false
+    /// The feed tile showing this controller is on screen.
+    @ObservationIgnored var isTileVisible = false
 
     #if os(iOS)
     /// Full screen and Picture in Picture; owned here so they outlive the tile.
@@ -76,6 +83,13 @@ final class InlineVideoController {
     }
 
     /// The reader tapped the video: controls appear and it plays with sound.
+    /// The viewer is done with a controller it was handed: back to the feed tile, or stopped if
+    /// that tile has gone in the meantime.
+    func returnFromViewer() {
+        isInViewer = false
+        if !isTileVisible { stop() }
+    }
+
     func play(file: FileRef, mimeType: String, loader: MediaLoader) {
         if player == nil { prepare(file: file, mimeType: mimeType, loader: loader) }
         setMuted(false)
@@ -105,6 +119,16 @@ final class InlineVideoController {
         let muted = !player.isMuted
         setMuted(muted)
         onMuteChanged?(muted)
+    }
+
+    /// Telegram's speeds: 1× → 1.5× → 2× → 0.5× → 1×.
+    func cycleRate() {
+        let speeds: [Float] = [1, 1.5, 2, 0.5]
+        let next = speeds[((speeds.firstIndex(of: rate) ?? 0) + 1) % speeds.count]
+        rate = next
+        guard let player else { return }
+        player.defaultRate = next
+        if player.timeControlStatus != .paused { player.rate = next }
     }
 
     func seek(toFraction fraction: Double) {
@@ -156,7 +180,7 @@ final class InlineVideoController {
 
     /// The tile scrolled away or lost the feed's focus: previews stop, playback pauses.
     func leftScreen() {
-        guard !isPresentedExternally else { return }
+        guard !isPresentedExternally, !isInViewer else { return }
         switch mode {
         case .preview: stop()
         case .playing: pause()
@@ -171,7 +195,7 @@ final class InlineVideoController {
     }
 
     func stop() {
-        guard !isPresentedExternally else { return }
+        guard !isPresentedExternally, !isInViewer else { return }
         player?.pause()
         if Self.audible === self { Self.audible = nil; AudioSessionCoordinator.deactivate() }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -209,6 +233,7 @@ final class InlineVideoController {
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 3
         let player = AVPlayer(playerItem: item)
+        player.defaultRate = rate
         player.preventsDisplaySleepDuringVideoPlayback = true
         player.actionAtItemEnd = .pause
         isReadyForDisplay = false

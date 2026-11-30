@@ -13,7 +13,6 @@ public struct FeedView: View {
 
     @Environment(\.openURL) private var openURL
     @Environment(\.mediaLoader) private var mediaLoader
-    @Namespace private var mediaNamespace
     @State private var viewer: MediaViewerRequest?
     @State private var scrollPosition: ScrollPosition
     @State private var pillReveal = ScrollLinkedReveal()
@@ -49,7 +48,7 @@ public struct FeedView: View {
             .overlay(alignment: .bottom) {
                 banner.animation(.gentle, value: model.banner)
             }
-            .mediaViewer($viewer, zoomNamespace: mediaNamespace)
+            .mediaViewer($viewer)
     }
 
     @ViewBuilder private var content: some View {
@@ -199,7 +198,6 @@ public struct FeedView: View {
         PostCard(
             post: post,
             isSelected: post.id == selectedPostID,
-            mediaNamespace: mediaNamespace,
             actions: model.actions(
                 for: post,
                 openURL: openURL,
